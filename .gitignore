@@ -1,0 +1,13 @@
+/local/
+/dist/
+__pycache__/
+*.z64
+*.v64
+*.n64
+*.dat
+*.eep
+*.rom
+*.o
+*.elf
+*.zip
+*.tar.gz
