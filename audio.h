@@ -45,23 +45,102 @@ static int photo_test,aim_starts,shutter_starts;
 static float qa_effect_peak;
 static _Atomic unsigned frames_audio,audio_peak;
 static int valid_prog(unsigned i){return i<100 && u32(rom+BANK+u32(rom+BANK+4)+12+4*i);}
+// Custom UltraVision effects bus. The US kernel data includes all eight
+// sections and the shared delay-line length, in 22,050 Hz samples.
+// Run it in that clock domain, independent of the 48 kHz output callback.
+enum { FX_RATE=22050, FX_LENGTH=5200, FX_SECTIONS=8, FX_BLOCK=160 };
+typedef struct {int in,out,fb,ff,gain,pole,history;} FxSection;
+static struct {
+ FxSection section[FX_SECTIONS];
+ int16_t line[FX_LENGTH];
+ int head,phase,prev,curr,fill;
+ int16_t in[FX_BLOCK],out[FX_BLOCK];
+ float accum;
+ float wet[128];
+} room;
+static void room_init(void){
+ const uint8_t *p=rom+0x49c48;
+ check(u32(p)==FX_SECTIONS&&u32(p+4)==FX_LENGTH,"US custom reverb");
+ memset(&room,0,sizeof room);
+ p+=8;
+ for(int i=0;i<FX_SECTIONS;i++,p+=32){
+  check(u32(p)<FX_LENGTH&&u32(p+4)<FX_LENGTH&&!u32(p+20)&&!u32(p+24),"reverb offsets");
+  room.section[i]=(FxSection){u32(p),u32(p+4),(int32_t)u32(p+8),(int32_t)u32(p+12),
+                               (int32_t)u32(p+16),u32(p+28),0};
+ }
+ for(int i=0;i<128;i++)room.wet[i]=sinf(i*1.57079632679f/127.f);
+}
+static int room_mix(int x,int y,int gain){
+ int sum=x+((y*gain+16384)>>15);
+ return sum>32767?32767:sum< -32768?-32768:sum;
+}
+// The RSP runs a complete block through each section before proceeding.
+// Several taps overlap within one block. Sample-by-sample processing
+// would change the order of writes to the shared delay line.
+static int room_tick(int mono){
+ int k=room.fill,ret=room.out[k];
+ room.in[k]=clip16(mono);
+ if(++room.fill<FX_BLOCK)return ret;
+ room.fill=0;
+ int head=room.head;
+ for(int j=0;j<FX_BLOCK;j++){
+  room.line[(head+j)%FX_LENGTH]=room.in[j];room.out[j]=0;
+ }
+ for(int i=0;i<FX_SECTIONS;i++){
+  FxSection *s=room.section+i;
+  int a=head-s->in,b=head-s->out;
+  if(a<0)a+=FX_LENGTH;
+  if(b<0)b+=FX_LENGTH;
+  for(int j=0;j<FX_BLOCK;j++){
+   int input=room.line[a];
+   int delayed=room_mix(room.line[b],input,s->ff);
+   room.line[a]=room_mix(input,delayed,s->fb);
+   if(s->pole){
+    delayed=(delayed*(32768-s->pole)+s->history*s->pole+16384)>>15;
+    s->history=delayed;
+   }
+   // Small loss on stored energy only. With unity recirculation the
+   // fixed-point network in this host mixer amplifies DC after ~10 s.
+   // Preserve direct output, send, and the bank's per-section gain.
+   room.line[b]=delayed*95/100;
+   if(s->gain)room.out[j]=room_mix(room.out[j],delayed,s->gain);
+   if(++a==FX_LENGTH)a=0;
+   if(++b==FX_LENGTH)b=0;
+  }
+ }
+ room.head=(head+FX_BLOCK)%FX_LENGTH;
+ return ret;
+}
+static float room_return(Stereo send){
+ // Integrate the exact overlap of the two sample clocks on input.
+ // Linearly reconstruct the shared wet return for left and right.
+ int n=room.phase+FX_RATE;
+ float mono=(send.l+send.r)*.70710678f;
+ if(n>=RATE){
+  room.accum+=mono*(RATE-room.phase);
+  room.prev=room.curr;
+  room.curr=room_tick((int)(room.accum*(1.f/RATE)));
+  n-=RATE;room.accum=mono*n;
+ }else room.accum+=mono*FX_RATE;
+ room.phase=n;
+ return room.prev+(room.curr-room.prev)*(n*(1.f/RATE));
+}
 static void audio_assets(void){
+ room_init();
  for(int i=0;i<120;i++){
   const uint8_t *inst=instrument(FXBANK,i);
   const uint8_t *s=rom+FXBANK+u32(inst+16);
   fxsample[i]=decode_sample(1,s);fxvolume[i]=s[13]/127.f;
   const uint8_t *env=rom+FXBANK+u32(s);
   int32_t decay=(int32_t)u32(env+4);
-  // A looping wave is sustained only when the sound's decay time is -1.
-  // Nonlooping effects already terminate at the end of their PCM data.
-  if(fxsample[i]->end&&decay>=0){
-   FxEnvelope *e=fxenv+i;
-   e->attack=u32(env)*.02205;
+  FxEnvelope *e=fxenv+i;
+  *e=(FxEnvelope){.attack=u32(env)*.02205};
+  // Every sound uses the bank envelope, even a non-looped sample whose
+  // PCM extends past the stop event. A negative decay means sustain.
+  if(decay>=0){
    e->release=e->attack+decay*.02205;
    e->end=e->release+u32(env+8)*.02205;
-   // Bank durations are rounded to 10 ms. Never replay the initial transient
-   // to fill the brief release of an effect timed for a single pass.
-   e->single=fxsample[i]->begin==0 && fabs(decay*.02205-fxsample[i]->end)<220.5;
+   e->single=fxsample[i]->end&&fxsample[i]->begin==0&&fabs(decay*.02205-fxsample[i]->end)<220.5;
   }
  }
  for(int i=0;i<100;i++){
@@ -163,7 +242,7 @@ static void events(void){
  if(!alive)active=0;
 }
 static void mix_audio(void *unused,uint8_t *bytes,int length){
- static Stereo delay[4096];static int tap;
+
  int16_t *out=(int16_t*)bytes;unsigned peak=0;
  for(int first=0;first<length/4;first+=32){
   int n=length/4-first;if(n>32)n=32;
@@ -173,6 +252,8 @@ static void mix_audio(void *unused,uint8_t *bytes,int length){
    Note *k=keys+j;
    if(!k->wave)continue;
    Channel *c=channels+k->chan;
+   int mix=(int)(c->send*127.f+.5f);
+   float dry=room.wet[127-mix],wet=room.wet[mix];
    float step=k->speed*c->bend,vol=k->volume*c->vol*music_vol*.65f*sequence_trim;
    for(int i=0;i<n;i++){
     if(!k->wave->end&&k->pos>=k->wave->count){k->wave=NULL;break;}
@@ -191,34 +272,34 @@ static void mix_audio(void *unused,uint8_t *bytes,int length){
     else k->level=k->peak;
     k->age++;
     float a=sample_value(k->wave,&k->pos,step)*k->level*vol;
-    bus[i].l+=a*k->left;bus[i].r+=a*k->right;
-    send[i].l+=a*k->left*k->send;send[i].r+=a*k->right*k->send;
+    bus[i].l+=a*k->left*dry;bus[i].r+=a*k->right*dry;
+    send[i].l+=a*k->left*wet;send[i].r+=a*k->right*wet;
    }
   }
   for(int j=0;j<16;j++){
    Voice *v=effects+j;if(!v->enabled||!v->sample)continue;
    float left=cosf(v->pan),right=sinf(v->pan),step=clamp(v->pitch,.02f,6.f)*22050.f/RATE;
+   int mix=(int)(v->send*127.f+.5f);
+   float dry=room.wet[127-mix],wet=room.wet[mix];
    const FxEnvelope *e=fxenv+v->program;
    for(int i=0;i<n;i++){
     if(!v->sample->end&&v->pos>=v->sample->count){v->enabled=0;break;}
+    double t=v->elapsed;
+    if(e->end&&t>=e->end){v->enabled=0;break;}
+    v->elapsed+=step;
+    if(e->single&&v->pos>=v->sample->end)continue;
     float envelope=1;
-    if(e->end){
-     double t=v->elapsed;
-     if(t>=e->end){v->enabled=0;break;}
-     v->elapsed+=step;
-     if(e->single&&v->pos>=v->sample->end)continue;
-     if(t<e->attack)envelope=t/e->attack;
-     else if(t>=e->release)envelope=(e->end-t)/(e->end-e->release);
-    }
+    if(t<e->attack)envelope=t/e->attack;
+    else if(e->end&&t>=e->release)envelope=(e->end-t)/(e->end-e->release);
     float a=sample_value(v->sample,&v->pos,step)*v->vol*v->gain*1.18f*envelope;
     if(limit&&fabsf(a)>qa_effect_peak)qa_effect_peak=fabsf(a);
-    bus[i].l+=a*left;bus[i].r+=a*right;
-    send[i].l+=a*left*v->send;send[i].r+=a*right*v->send;
+    bus[i].l+=a*left*dry;bus[i].r+=a*right*dry;
+    send[i].l+=a*left*wet;send[i].r+=a*right*wet;
    }
   }
   for(int i=0;i<n;i++){
-   float l=bus[i].l+.23f*delay[(tap+4096-2682)&4095].r,r=bus[i].r+.23f*delay[(tap+4096-3306)&4095].l;
-   delay[tap]=send[i];tap=(tap+1)&4095;
+   float wet=room_return(send[i]);
+   float l=bus[i].l+wet,r=bus[i].r+wet;
    float top=fmaxf(fabsf(l),fabsf(r));
    float gain=top>26500?(26500+(top-26500)*5900/(5900+top-26500))/top:1;
    *out++=clip16(l*gain);*out++=clip16(r*gain);if(peak<top*gain)peak=top*gain;

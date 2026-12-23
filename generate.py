@@ -64,6 +64,9 @@ print('Kept',len(interior),'switch labels inside their routines')
 units=sorted((a,min(b for b in list(start)+[z for _,z in ranges] if b>a)) for a in start)
 unsupported=collections.Counter()
 def num(i):return f'0x{i:x}u'
+# Keep paired sprite, polygon and deferred font passes on a common anchor.
+hud_sides={'hudDrawTimer':-1,'hudDrawThrottle':-1,'hudDrawSpeed':-1,
+           'hudDrawAltimeter':1,'hudSeaLevel':1,'hudDrawRadar':1,'hudDrawCamera':2}
 def fn(a):return f'pw_{a:x}'
 def dest(a):return f'L{a:x}'
 # These calls smooth C-button look angles in the US executable. The
@@ -102,6 +105,26 @@ def inst(a,w,delay=False):
  if w==0:return ''
  if op in (2,3):
   target=0x80000000|(w&0x3ffffff)*4
+  # Convert the bottom-up font baseline to an inclusive pixel row in
+  # spMove. All fonts use the same origin as the 0..239 UI viewport.
+  if a==0x80219e0c:
+   assert low==0x80219da4 and op==3 and target==0x8023a770 and word(a+4)==0x8e050000
+   return f'r[31]={num(a+8)};'+slot()+'r[6]--;'+call(target)
+  # Only widen new application frusta. The kernel copies already widened
+  # bounds for its depth passes. The photo album replays a 4:3 inset.
+  if op==3 and target==0x80204c94 and a>=0x802ca900 and a!=0x8033a4f4:
+   assert sym[target]=='uvChan_80204C94'
+   return f'r[31]={num(a+8)};'+slot()+'{extern void aspect_frustum(void);aspect_frustum();}'+call(target)
+  if op==3 and (sym.get(target) in hud_sides or a in (0x80219f54,0x802dd434)):
+   if a==0x80219f54:
+    assert sym[low]=='uvFontGenDlist' and target==0x80219da4
+    side=3 # s0 holds the deferred message index
+   elif a==0x802dd434:
+    assert low==0x802dd42c and sym[target]=='uvSprtDraw' and word(a+4)==0x00002025
+    side=4 # opaque sky behind the pilot picker
+   else:side=hud_sides[sym[target]]
+   return (f'r[31]={num(a+8)};'+slot()+
+           f'{{extern void aspect_group(void (*)(void),int);aspect_group({fn(target)},{side});}}')
   if sym.get(low)=='gameUpdateStateTestDetails' and a==low+0x1d4:
    # Start fades during the cue. Back and View Demo retain their own fades.
    assert op==3 and sym[target]=='func_8032D51C' and word(a+4)==0x00002025
@@ -172,6 +195,10 @@ def inst(a,w,delay=False):
   if q in [13,36]:return f'fp.i[{l}]=toint({m});'
   if q in [32,33]:return f(l,16+q-32)+'='+m+';'
   if q in [50,60,62]:return 'fcc='+m+{50:'==',60:'<',62:'<='}[q]+n+';'
+ # CP0 Count exchange. The write is in the return delay slot.
+ if op==16 and low==0x80231a10:
+  if a==low and w==0x40024800:return 'extern uint32_t read_count(void);r[2]=read_count();'
+  if a==low+8 and w==0x40844800:return 'extern void write_count(uint32_t);write_count(r[4]);'
  unsupported[(op,q if op in (0,17) else '')]+=1
  return f'fault({num(a)});'
 def control(w):
@@ -184,6 +211,10 @@ for idx,(low,high) in enumerate(units):
  code+=f'TRACE({num(low)});\n'
  # Use the game's alternative terrain-aligned shadow instead of a volume.
  # The first argument is the solid column, the second is its flat counterpart.
+ if sym.get(low)=='snowUpdate':
+  code+='{extern void snow_begin(void);snow_begin();}\n'
+ if sym.get(low)=='uvGfxBegin':
+  code+='{extern void aspect_begin(void);aspect_begin();}\n'
  if sym.get(low)=='shadow_80334454':
   code+='if(r[4]==0x112||r[4]==0x120||r[4]==0x129||r[4]==0x13d)r[4]=r[5];\n'
  if sym.get(low)=='hangGliderMovementFrame':
@@ -200,7 +231,19 @@ for idx,(low,high) in enumerate(units):
   body={}
   for a in range(low,high,4):
    w=word(a)
-   if a==0x802f2f7c:
+   # Both model selectors reject objects beyond the last radius using
+   # c.le.s before these c.lt.s comparisons. Extend only tier changes.
+   if a in (0x80217b00,0x8022c80c,0x8022c840,0x8022c85c,0x8022c87c,0x8022c89c):
+    assert sym[low] in ('uvSobjGetLODIndex','uvDobjGetLODIndex') and (w&0xffff07ff)==0x460c003c
+    assert word(0x80217ad0 if low==0x80217ab4 else 0x8022c7d0)==0x460c203e
+    src=(w>>11)&31
+    body[a]='{extern float pw64_lod_scale;'+f'fcc=fp.s[{src}]*pw64_lod_scale<fp.s[12];'+'}'
+   elif a==0x80340420:
+    # Capture the game's projected flake before the 300x214 scissor and
+    # 320-wide integer framebuffer address discard the outer pixels.
+    assert sym[low]=='snowUpdate' and word(a-4)==0x46003282 and w==0xe7ae0034
+    body[a]=inst(a,w)+'{extern void snow_project(float,float);snow_project(fp.s[14],fp.s[10]);}'
+   elif a==0x802f2f7c:
     # hangGlider_802F2804 subtracts signed lateral velocity squared
     # from the yaw rate once per update. Only scale that subtraction.
     assert low==0x802f2804 and w==0x46043281 and word(a+4)==0xe4ea01d8

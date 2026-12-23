@@ -74,9 +74,25 @@ static void check_gyro_music(void){
  puts("Gyrocopter envelope and loop passed");
 }
 // Run the real mixer in 1 ms blocks, including independent uses of one wave.
+static void check_room(void){
+ // Stress the entire feedback network with broadband input, then silence.
+ room_init();
+ uint32_t noise=1;
+ int first=0,last=0;
+ for(int i=0;i<FX_RATE*16;i++){
+  noise=1664525u*noise+1013904223u;
+  int sample=room_tick(i<FX_RATE?(int)(noise>>17)-16384:0);
+  if(i<FX_RATE&&abs(sample)>first)first=abs(sample);
+  if(i>=FX_RATE*15&&abs(sample)>last)last=abs(sample);
+ }
+ printf("Custom reverb impulse train peak %d, final second peak %d\n",first,last);
+ check(first>1000&&last<=2,"custom reverb return and decay");
+ room_init();
+}
 static void check_fx(void){
+ check_room();
  static const struct {int id,ms;float pitch;} tests[]={
-  {TEST_START_FX,809,1},{18,5020,1},{80,8000,1},{67,250,1},{48,2420,1},{48,1210,2},
+  {69,1180,1},{70,1180,1},{70,590,2},{69,2360,.5f},{TEST_START_FX,809,1},{18,5020,1},{80,8000,1},{67,250,1},{48,2420,1},{48,1210,2},
   {48,4840,.5f},{19,0,1},{30,0,1}
  };
  int16_t buf[96];limit=1;
@@ -425,9 +441,9 @@ static void test_control(int state){
  if(v&&(age==hz*6||age==hz*7)){
   uint32_t cam=W(d+0x58);
   int view=age==hz*7;
-  float y=115-(int)guest_float(d+0x64),out=2*(y+gyro_hud_shift(y));
+  float y=115-(int)guest_float(d+0x64),out=roundf(canvas_y(y));
   printf("Gyro HUD %d Hz view %d source %.0f output %.0f\n",hz,B(cam+1),y,out);
-  check(B(d+0x5e)&&B(cam+1)==view&&y==140&&out==294,"Gyrocopter camera HUD");
+  check(B(d+0x5e)&&B(cam+1)==view&&y==140&&out==(screen_height()==768?470:screen_height()==720?440:294),"Gyrocopter camera HUD");
  }
  if(age==hz*7)exit(fabsf(guest_float(axis))<.025f&&guest_float(d+0x48)>30?0:28);
  float x=time<1?0:time<2?.25f:time<3?.5f:time<4?1.f:time<5?0:time<6?-.5f:0;

@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <linux/input.h>
 #include <pinedra.h>
+#define GL_GLEXT_PROTOTYPES 1
 #include <SDL2/SDL_opengl.h>
 FPU fp;
 uint32_t r[32],lo,hi,fmode,fcc,history[64],cursor;
@@ -16,6 +17,8 @@ uint8_t ram[1<<23],rom[1<<23];
 static uint8_t save[520];
 static int frame,limit,last=-1,start_frame,auto_keys,buttons,stick_x,stick_y;
 static uint64_t ticks;
+uint32_t read_count(void){ticks+=200;return (uint32_t)ticks;}
+void write_count(uint32_t value){ticks=(ticks&~UINT64_C(0xffffffff))|value;}
 static double start;
 static double now(void){struct timespec s;clock_gettime(CLOCK_MONOTONIC,&s);return s.tv_sec+s.tv_nsec*1e-9;}
 _Noreturn void fault(uint32_t code){
@@ -30,6 +33,7 @@ static void save_game(void){
  int ok=fwrite(save,1,sizeof save,f)==sizeof save && !fflush(f) && !fsync(fileno(f));
  if(fclose(f)||!ok||rename("pilot-full.eep.new","pilot-full.eep"))perror("EEPROM write");
 }
+#include "aspect_guest.h"
 #include "renderer.h"
 #include "input.h"
 static void trace_list(FILE*,uint32_t,int);
@@ -53,7 +57,10 @@ void replay_cadence(void){
  static double due;
  if(B(V_D_8035AF64)!=1)return;
  int veh=H(V_D_80362698+14);
- if(veh>2&&veh!=6)return;
+ // No matching PDAT runs for the three bonus events. Use the same
+ // provisional 100 ms spacing as Birdman. Keep the original 100/200
+ // entry rings, forced samples and separately timestamped button edges.
+ if(veh>6)return;
  double step=veh==0?.12:veh==2?1./10.9:.1;
  double t=guest_float(V_D_8035AF68)+guest_float(V_D_8034F854);
  unsigned phase=W(V_D_8035AF60);
@@ -107,9 +114,9 @@ static int menu_audio_busy(MenuAudio *m){
  }
  if(remaining)m->pending=remaining;
  else{
-  // Allow two output blocks and any stereo delay tap to play out.
+  // Allow two output blocks and one full effects delay line to play out.
   if(!m->draining){m->tail=mixed;m->draining=1;}
-  if(mixed-m->tail>=1024u+(m->echo?3306u:0u)){
+  if(mixed-m->tail>=1024u+(m->echo?FX_LENGTH*RATE/FX_RATE:0u)){
    if(retry_test&&m->cue){
     check(m->midpoint&&m->shade==255,"fade not synchronized to cue");
     finished_cues++;
@@ -182,10 +189,25 @@ static void flight_buffer(int outgoing,int faded){
  glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);pnd_gl_swap();
  black_since=now();
  if(device)SDL_PauseAudioDevice(device,1);
- while(!stop&&!pnd_gl_core_gone()&&now()-black_since<1.25)usleep(4000);
+ // Keep the display queue paced while the game and audio are stopped.
+ // Sleeping here caused a burst of short swaps and then a 50 ms hitch.
+ while(!stop&&!pnd_gl_core_gone()&&now()-black_since<1.25){
+  glClear(GL_COLOR_BUFFER_BIT);pnd_gl_swap();
+ }
  if(device)SDL_PauseAudioDevice(device,0);
  printf("Flight transition frame %d from %d fade %.3f black %.3f gl=%04x\n",
         frame,outgoing,black_since-begin,now()-black_since,glGetError());
+}
+// The N64 guest, controller and recorder still advance on every tick.
+// A non-rendered tick costs CPU time too. Use a monotonic deadline so
+// missed time can be recovered without speeding through a load or hold.
+static double next_tick;
+static void pace_tick(void){
+ const double step=1./60.;
+ double t=now();
+ if(t-next_tick>step*2)next_tick=t;
+ next_tick+=step;
+ if(next_tick>t)usleep((useconds_t)((next_tick-t)*1000000.));
 }
 static void present(void){
  int previous=last;
@@ -227,12 +249,20 @@ static void present(void){
    // Waiting for a few good swaps alone misses a mode change ~1 s later.
    }while(!stop&&!pnd_gl_core_gone()&&(slow<.20||paced<7)&&prev-boot<3.2&&tries<500);
    printf("Driver ready %d swaps time %.3f max %.3f\n",tries,prev-boot,slow);
-   start=now();if(device)SDL_PauseAudioDevice(device,0);
+   start=now();next_tick=start;if(device)SDL_PauseAudioDevice(device,0);
   }
   if(frame<1020&&(frame<12||frame%60==0||frame==279||frame==579||frame==879)){
    printf("Sync frame %d elapsed %.4f music %.4f\n",frame,now()-start,frames_audio/48000.);
   }
   if(frame%300==0)printf("Audio frames %u peak %u effects %d\n",frames_audio,atomic_exchange(&audio_peak,0),triggers);
+  // Keep every incremental update in the album and partial menu lists.
+  // Track the unrendered lists too, so a fade retains the right buffer.
+  if(half_rate&&!keep_menu&&((frame-start_frame)&1)&&!black_since&&
+     W(V_gGfxFrameTimeFixed)!=0x3727c5ac&&
+     (n>=160||state==2||state==5||state==6||state==13)){
+   scene_opacity(dl,n);
+   keep_menu=1;
+  }
   if(!keep_menu){
    render_frame(dl);
    if(briefing_shade&&state==2)overlay(briefing_shade/255.f,0);
@@ -241,7 +271,9 @@ static void present(void){
   if(black_since&&state!=4){
    printf("Flight cut frame %d state %u black total %.3f gl=%04x\n",frame,state,now()-black_since,glGetError());
    black_since=0;
+   next_tick=now();
   }
+  if(half_rate)pace_tick();
  }else if(!sweep&&(frame==3||frame==180||frame==600||frame==1500)){
    char path[60];snprintf(path,sizeof path,"/tmp/pw-%d.dl",frame);
    FILE *f=fopen(path,"w");if(f){trace_list(f,dl,0);fclose(f);}
@@ -282,6 +314,12 @@ static uint32_t level_alloc(uint32_t size,uint32_t align){
  level_next=p+size;SW(V_D_802B892C,level_next);
  return p;
 }
+// Check the full guest address before PTR masks off the segment. An
+// out-of-range pointer must never wrap onto the boot or audio data.
+static int guest_span(uint32_t addr,uint32_t n){
+ uint32_t offset=addr&0x1fffffffu;
+ return (addr>>30)==2&&offset<sizeof ram&&n<=sizeof ram-offset;
+}
 void bridge(uint32_t pc){
  uint32_t a=r[4],b=r[5],c=r[6],d=r[7];
  uint64_t v=0;
@@ -293,7 +331,7 @@ void bridge(uint32_t pc){
  case V_spSetAttribute:SH(a+20,H(a+20)|b);break;
  case V_spClearAttribute:SH(a+20,H(a+20)&~b);break;
  case V_ldiv:if(!c)fault(pc);SW(a,(int32_t)b/(int32_t)c);SW(a+4,(int32_t)b%(int32_t)c);val=a;break;
- case V_osGetCount:ticks+=200;val=ticks;break;
+ case V_osGetCount:val=read_count();break;
  case V_osVirtualToPhysical:val=a&0x1fffffff;break;
  case V_uvContMesgInit:SB(V_gSiContPattern,1);val=1;break;
  case V_osContGetReadData:{
@@ -307,19 +345,25 @@ void bridge(uint32_t pc){
   break;}
  case V_osEepromProbe:val=1;break;
  case V_osEepromLongRead:case V_osEepromLongWrite:
-  if(b>=65||d>sizeof save-8*b||d>sizeof ram-(c&0x7fffff))fault(pc);
+  if(b>=65||d>sizeof save-8*b||!guest_span(c,d))fault(pc);
   if(pc==V_osEepromLongRead)memcpy(PTR(c),save+8*b,d);
   else {memcpy(save+8*b,PTR(c),d);save_game();}break;
  case V__uvMemAlloc:val=level_alloc(a,b);break;
  case V_uvMemRead:
-  if(b>8||b>sizeof ram-(a&0x7fffff))fault(pc);
-  for(int i=0;i<b;i++)v=v*256+(a&0x80000000?B(a+i):rom[(a+i)&0x7fffff]);
+  if(b>8||((a&0x80000000)?!guest_span(a,b):(a>=sizeof rom||b>sizeof rom-a)))fault(pc);
+  for(int i=0;i<b;i++)v=v*256+(a&0x80000000?B(a+i):rom[a+i]);
   r[3]=v;val=v>>32;break;
  case V__uvMediaCopy:
-  if(a<0x80000400 && c)fault(pc);
-  if(c>sizeof ram-(a&0x7fffff)||c>sizeof ram-(b&0x7fffff))fault(pc);
-  if(b&0x80000000)memmove(PTR(a),PTR(b),c);
-  else {if(b>=sizeof rom)fault(pc);memcpy(PTR(a),rom+b,c);}break;
+  if(!c)break;
+  if(!guest_span(a,c)||(a&0x1fffffff)<0x400)fault(pc);
+  if(b&0x80000000){
+   if(!guest_span(b,c))fault(pc);
+   memmove(PTR(a),PTR(b),c);
+  }else{
+   if(b>=sizeof rom||c>sizeof rom-b)fault(pc);
+   memcpy(PTR(a),rom+b,c);
+  }
+  break;
  case V_osSendMesg:if(b && b==W(V_gGfxTaskPtr))present();break;
  case V___ll_lshift:case V___ull_rshift:
   v=((uint64_t)a<<32)|b;v=pc==V___ll_lshift?v<<(d&63):v>>(d&63);r[3]=v;val=v>>32;break;
@@ -342,6 +386,9 @@ int main(int argc,char **argv){
   fprintf(stderr,"Expected the US data extracted by prepare.py\n");return 2;
  }
  fclose(f);
+ aspect_init();
+ const char *camera=getenv("PW64_ANALOG_CAMERA");
+ analogue_camera=!camera||strcmp(camera,"0")!=0;
  limit=atoi(argv[2]);auto_keys=argc>3;
  goose_test=limit>0&&argc>3&&!strcmp(argv[3],"goose");
  if(goose_test)auto_keys=0;
@@ -356,15 +403,27 @@ int main(int argc,char **argv){
  sweep=argc>3&&!strcmp(argv[3],"sweep");
  if(!strcmp(argv[2],"play")){
   if(argc!=3)return 2;
-  if(!pnd_gl_open(640,480))return 2;
+  // Pinedra allocates the multisampled surface at context creation.
+  int msaa=msaa_override<0?!high_resolution():msaa_override;
+  if((msaa_override>=0||high_resolution())&&setenv("PND_MSAA",msaa?"1":"0",1))return 2;
+  if(!pnd_gl_open(screen_width(),screen_height()))return 2;
+  if(!msaa)glDisable(GL_MULTISAMPLE);
+  else if(msaa_override==1)glEnable(GL_MULTISAMPLE);
   pnd_gl_swap_interval(1);
+  GLint samples=0;
+  glGetIntegerv(GL_SAMPLES,&samples);
+  printf("Display %dx%d %s, %d fps, 60 Hz guest, LOD %.2fx, MSAA %d samples, mips %d, analogue camera %d\n",
+         screen_width(),screen_height(),wide?"16:9":"4:3",half_rate?30:60,pw64_lod_scale,
+         glIsEnabled(GL_MULTISAMPLE)?samples:0,use_mipmaps,analogue_camera);
   glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);pnd_gl_swap();
   signal(SIGINT,request);signal(SIGTERM,request);
   f=fopen("pilot-full.eep","rb");
   if(f){if(fread(save,1,sizeof save,f)!=sizeof save){fclose(f);return 3;}fclose(f);}
   init_audio();
 
-  puts("Full US ARM 480i | startup black");
+  puts(anamorphic?"Full US ARM 640x480 anamorphic 16:9 | startup black":
+       wide?"Full US ARM 1280x720 16:9 | startup black":
+       xga?"Full US ARM 1024x768 4:3 | startup black":"Full US ARM 480i | startup black");
  }else if(!strcmp(argv[2],"fx")){
    audio_assets();check_fx();return 0;
  }else if(!strcmp(argv[2],"pedal")){

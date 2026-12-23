@@ -166,11 +166,14 @@ static void look_stick(Pad *p,Input *in){
     }
     look_vector(in,axes[0],axes[1]);
 }
-static Input read_input(double t){
+// MiSTer can grab the event queues while EVIOCGKEY and EVIOCGABS
+// still expose the physical state. Drop queued input and all cached
+// holds during the OSD, including missed releases on a keyboard.
+static Input read_input(double t,int captured){
     static double next_scan;
     static int previous;
     scan_ms=0;
-    if(t>next_scan){
+    if(!captured&&t>next_scan){
         double stamp=now();
         detect();scan_ms=1000*(now()-stamp);next_scan=t+1;
     }
@@ -181,6 +184,7 @@ static Input read_input(double t){
         int fd=p->handle-1;
         ssize_t n;
         while((n=read(fd,&ev,sizeof ev))==(ssize_t)sizeof ev){
+            if(captured)continue;
             if(ev.type==EV_KEY && ev.value!=2){
                 int key=keycode(p,ev.code);
                 if(ev.value){in.pressed|=key&~p->keys;p->keys|=key;}
@@ -195,6 +199,11 @@ static Input read_input(double t){
                     p->hat[a]=key;
                 }
             }
+        }
+        if(captured){
+            p->keys=p->hat[0]=p->hat[1]=0;
+            p->stick[0]=p->stick[1]=p->raw_axis[0]=p->raw_axis[1]=0;
+            continue;
         }
         if(n==0 || (n<0 && errno==ENODEV) || (p->gamepad && !poll_pad(p))){
             close(fd);*p=(Pad){0};next_scan=0;continue;

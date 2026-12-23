@@ -1,11 +1,78 @@
 # Pilotwings 64 for Pinedra GPU
 
 An unofficial native ARM port for the MiSTer FPGA. Pinedra GPU renders the game's display lists at
-640 × 480 interlaced. This build uses the US cartridge, a 60 Hz update and stereo audio.
+1024 x 768 at 4:3 by default. This build uses the US cartridge, a 60 Hz update and stereo audio.
+
+## Collection display settings
+
+With Collection's 0.1.1 game package, open **Pilotwings 64 > Settings**. Choose
+**Graphics** and **Frame rate** before launching the game. All modes use the same cartridge and save.
+Collection starts in Normal unless you have saved an Enhanced preset.
+
+| Graphics | Aspect ratio | Internal size | Model detail | MSAA |
+| --- | --- | --- | --- | --- |
+| Normal (Collection default) | 4:3 | 640 x 480 | Original | On |
+| Enhanced | 4:3 | 1024 x 768 | Extended | Off |
+| Enhanced | 16:9 | 1280 x 720 | Extended | Off |
+
+Both presets start at 60 fps with mipmaps and analogue camera enabled. Frame rate is
+shared across presets. At 30 fps the simulation still runs at 60 Hz and advances twice per
+full flight image. Incremental menus, photos and transitions can present more frequently.
+
+Select **Show advanced** in Enhanced to change resolution, level of detail, mipmaps,
+MSAA or analogue camera. Back closes the tab. Changes are saved as you go. **Restore defaults**
+resets those five options. Normal ignores the saved Enhanced choices until you switch back.
+The lower resolution is 640 x 480 in either aspect ratio. At 16:9 the launcher requests HDMI
+fill for this game only. The 480 x 480 central UI becomes 4:3 on a wide display. Analogue
+output shares the same frame and looks horizontally squeezed in this mode.
+
+Render size leaves the MiSTer scan settings alone. On a 15 kHz CRT use Collection's 480i
+scan setting. The standard Collection shortcut inherits the selected video sync source.
+For CRT play select analogue sync in Collection. Independent shortcuts in cores.d bypass it.
+
+## Standalone launch options
+
+Set these environment variables before running `./pilotwings64 pilotwings64.dat play`.
+Collection supplies explicit values through its Pilotwings display script.
+The standalone program defaults to 1024 x 768 in 4:3 without those variables.
+
+| Variable | Choices |
+| --- | --- |
+| `PW64_ASPECT` | `4:3`, `16:9` for native 720p, or `anamorphic` for wide 640 x 480 |
+| `PW64_4X3_HEIGHT` | `768` or `480` for 4:3 |
+| `PW64_RENDER_HZ` | `60` or `30` in any mode |
+| `PW64_LOD` | `100` for original thresholds or `125` for 25 percent farther transitions |
+| `PW64_MSAA` | `1` or `0`. Defaults to on at 480 and off at high resolutions |
+| `PW64_MIPMAPS` | `1` or `0` for world texture mipmaps |
+| `PW64_ANALOG_CAMERA` | `1` for smooth camera movement or `0` for the C-button camera |
+
+The high-resolution 60 fps modes use bilinear filtering within the nearest mip level.
+Other modes use trilinear filtering on mipmapped textures. Extended detail changes
+intermediate model thresholds. Outer visibility limits, terrain, collision and the flight
+simulation stay the same.
+
+Widescreen expands the camera and visibility checks horizontally by one third. The vertical view,
+near and far distances, centered sights and photo framing stay the same. Left and right
+instruments move out with their labels. Menus and artwork keep their proportions.
+The static sky behind pilot selection is cropped vertically to fill the wider background.
+
+## MiSTer OSD input
+
+Set `log_file_entry=1` for the launcher's core name in the active MiSTer.ini to
+enable the OSD visibility marker. The standard Collection shortcut uses this entry.
+
+~~~ini
+[p_Pilotwings 64]
+log_file_entry=1
+~~~
+
+While the OSD is open the port sends neutral controller data to the game, drains
+queued events and leaves the menu in control. Center the sticks and release any
+held buttons to resume control. The simulation continues while the OSD is open.
 
 ## Playing
 
-Once available in Pinedra Collection, place your own uncompressed US cartridge dump in
+For Pinedra Collection, place your own uncompressed US cartridge dump in
 `/media/fat/pinedra/install/`, select **Pilotwings 64** and install. Collection moves the dump into
 its own game directory, downloads the pinned ARM release, verifies it and runs the extractor locally.
 A .z64, .v64 or .n64 file of 8 MiB is supported. Keep a backup. The normalized SHA-256 is
@@ -46,6 +113,11 @@ byte for byte with the cartridge. To use an existing matched checkout, replace `
 `--decomp DIR`. Use `--cc`, `--strip` and `--nm` to select cross tools. The generator uses matching
 ELF symbols and program instructions to emit C translation units. Generated files and local inputs
 stay private. The package under dist/ holds the stripped ARM program, prepare.py and the upstream MIT notice.
+
+## Fidelity and validation
+
+See the [test instructions](tests/README.md) for the instrumented build and comparison fixtures.
+The Japanese release is supported by the regional audit only. The runtime uses US data.
 
 ## Local validation
 

@@ -30,6 +30,7 @@ static void n64_axes(float x,float y,float *diagonal,float *out_x,float *out_y){
 #define PW64_GUEST_CONTROLLER
 #include "input.inc"
 #undef PW64_GUEST_CONTROLLER
+static int analogue_camera=1;
 static float look_x,look_y;
 static void map_input(Input in){
  int k=in.held|in.pressed;
@@ -43,7 +44,40 @@ static void map_input(Input in){
   (in.look_x<-.35f||k&K_TURNL?2:0)|(in.look_x>.35f||k&K_TURNR?1:0);
  stick_x=lroundf(in.x*68);stick_y=lroundf(-in.y*70);
 }
-static void input_frame(void){map_input(read_input(now()));}
+// With log_file_entry=1 MiSTer writes a single ASCII digit for each
+// OSD transition. Preserve the previous value during a short rewrite.
+static int osd_visible(void){
+ static int visible;
+ int fd=open("/tmp/OSD_VISIBLE",O_RDONLY|O_NONBLOCK|O_CLOEXEC);
+ if(fd>=0){
+  char c;
+  if(read(fd,&c,1)==1&&(c=='0'||c=='1'))visible=c=='1';
+  close(fd);
+ }
+ return visible;
+}
+enum { PAD_LIVE, PAD_OSD, PAD_RELEASE };
+static int pad_focus;
+static void input_frame(void){
+ int visible=osd_visible();
+ // Flush once more on the closing edge. Poll held controls on the
+ // next sample, so a menu confirmation cannot also start a flight.
+ int flush=visible||pad_focus==PAD_OSD;
+ Input in=read_input(now(),flush);
+ if(visible){
+  if(pad_focus!=PAD_OSD)puts("Input captured by MiSTer OSD");
+  pad_focus=PAD_OSD;
+ }else if(flush){
+  pad_focus=PAD_RELEASE;
+ }else if(pad_focus==PAD_RELEASE&&!in.held&&!in.pressed&&
+          fabsf(in.x)<.15f&&fabsf(in.y)<.15f&&
+          fabsf(in.look_x)<.12f&&fabsf(in.look_y)<.12f){
+  pad_focus=PAD_LIVE;
+  puts("Input returned to Pilotwings");
+  in=(Input){0};
+ }
+ map_input(pad_focus==PAD_LIVE?in:(Input){0});
+}
 
 // Leave the recorded C-button path and specialized views intact.
 static uint32_t looking;
@@ -107,7 +141,7 @@ static float smooth_look(float current,float target,float factor){
 }
 static float look_factor(void){return 1.f-expf(-11.f*guest_float(V_D_8034F854));}
 float live_look(uint32_t data,int vehicle,int pitch,float previous,float original){
- if(!live_gameplay())return original;
+ if(!analogue_camera||!live_gameplay())return original;
  float range=1.5707963f;
  switch(vehicle){
  case 1: // Only left/right. Up/down and R still choose discrete angles.
@@ -135,7 +169,7 @@ static void look_axis(uint32_t at,float current,float target,float factor){
 }
 void glider_look_begin(uint32_t hg,uint32_t state){
  looking=0;
- if(state!=5||B(V_D_80362698+0xa4))return;
+ if(!analogue_camera||state!=5||B(V_D_80362698+0xa4))return;
  looking=hg;old_yaw=guest_float(hg+0x68);old_pitch=guest_float(hg+0x6c);
 }
 void glider_look_apply(uint32_t hg){

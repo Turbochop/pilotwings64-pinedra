@@ -1,0 +1,145 @@
+# Reproducing the fidelity audit
+
+Run in a private working directory. Keep the two matched US checkouts, Japanese input, archives, unpacked assets, RAM snapshots and logs outside tracked source. The diagnostics write only to local/, a scratch working directory or /tmp on the target. Use a fresh directory for each save fixture.
+
+## Host
+
+Use Python with the decompilation prerequisites and crunch64. These commands assume the current directory contains pw64 and pilotwings64-pinedra. Set ARM_CC, ARM_STRIP, MIPS_NM, SDK_INCLUDE, SDK_LIB and HOST_CC to the cross GCC, strip, nm, Pinedra headers, runtime libraries and a native C compiler. The original test used six build jobs, ARM Linux hard-float GCC and Windows LLVM-MinGW for the offline tests. The Japanese input is the verified raw cartridge from the player's archive. Omit that one comparison if unavailable.
+
+~~~sh
+P=pilotwings64-pinedra
+python "$P/build.py" --decomp pw64 --cc "$ARM_CC" --strip "$ARM_STRIP" --nm "$MIPS_NM" --include "$SDK_INCLUDE" --libs "$SDK_LIB" -j 6
+python "$P/tests/package.py" "$P/dist/pilotwings64-mister-0.1.1.tar.gz" pw64/baserom.us.z64
+python "$P/tests/regions.py" pw64/baserom.us.z64 "$P/local/fidelity/jp.z64"
+HOST_CC="$HOST_CC" python "$P/tests/music.py"
+python "$P/tests/build_audit.py" --tree "$P" --cc "$ARM_CC" --include "$SDK_INCLUDE" --libs "$SDK_LIB"
+~~~
+
+For comparison, build v0.1.0 e834bc3 in an independent directory with the same toolchain and run the candidate tests/build_audit.py with --tree set to the release directory. Each instrument is local/probe in its own build tree. Use oldaudit and newaudit as their target names. The instrument disables physical input and ordinary save writes. It uses new temporary files for the explicit fixture mode only. Changes to hooks must be reviewed if a patch anchor fails.
+
+The processor test uses the translated code directly. Inspect the release and new local/part06.c at pw_80231a10 and asm/kernel/decompress_mio0.s in the US checkout. Review unsupported counts in the generator output. Host audio metrics go to local/music/tracks.csv and local/music/unmapped.csv. The exhaustive and binary lookups both consume the supplied US bank. The event timeline is independently decoded. The logged absence of an instrument is a lookup result, not an original audio capture.
+
+## MiSTer headless checks
+
+Unpack the private candidate archive into a fresh temporary directory. Use the verified US data pack from prepare.py as data.dat. The catalogue UI is separate from this test. The following shell commands run on the device in that scratch directory.
+
+~~~sh
+set -eu
+export LD_LIBRARY_PATH=/media/fat/pinedra/lib
+sha256sum pilotwings64 data.dat
+for pair in 'fx' 'pedal' 'gyroenv' '910 sweep' '1200 gate' '1250 views' '1500 look' '1500 center' '2150 controls' '2350 lark' '2350 mountain' '1700 photo' '1800 hint' '6700 retry' '6500 goose' '1550 takeoff' '1600 bird60' '1600 bird20'
+do
+  set -- $pair
+  nice -n 12 ./pilotwings64 data.dat "$@" > "q-${2:-$1}.log" 2>&1
+done
+./newaudit data.dat unit
+for x in oldaudit newaudit
+do
+  ./"$x" data.dat rings > "$x-rings.log"
+  nice -n 12 ./"$x" data.dat 19500 retry > "$x-retry.log" 2>&1
+  nice -n 12 ./"$x" data.dat 1450 flight > "$x-flight.log" 2>&1
+  mkdir "$x-fixture"
+  (cd "$x-fixture" && "../$x" ../data.dat 1200 cursor > cursor.log)
+done
+./newaudit data.dat 1450 flight > newaudit-repeat.log
+./newaudit data.dat 940 sweep > newaudit-sweep.log
+mkdir upgrade fresh copied
+(cd upgrade && ../oldaudit ../data.dat 1200 writefixture && ../newaudit ../data.dat 1200 readfixture)
+(cd fresh && ../newaudit ../data.dat 1200 writefixture && ../newaudit ../data.dat 1200 readfixture)
+cp "$SAVE_COPY" copied/fixture.eep
+(cd copied && ../newaudit ../data.dat 1200 copied)
+cmp "$SAVE_COPY" copied/fixture.eep
+~~~
+
+Set SAVE_COPY to a copy of an existing initialized file with slot 1 in use. The fixture writes score 87 and one photo metadata entry, and refuses to overwrite an existing fixture file. The original script tested Scoring via a down input from Start. The current cursor fixture moves right twice then down. The last direction can leave Hint selected. Change the two X pulses to zero to repeat the Scoring case.
+
+## Presentation and timing
+
+Launch the instrument through the Pinedra Collection 125 MHz core with a private mapping. The test sends its own inputs and exits at 900 flight presentations. Each process starts from zeroed guest state. Leave display configuration untouched. The first series ran old, new, new, old. The black-swap trial and final series each added two candidate runs.
+
+~~~sh
+export LD_LIBRARY_PATH=/media/fat/pinedra/lib PND_VSYNC=1 PND_SPLASH=0
+unset PND_240P
+./oldaudit data.dat play > before-1.profile 2>&1
+./newaudit data.dat play > newaudit-1.profile 2>&1
+./newaudit data.dat play > newaudit-2.profile 2>&1
+./oldaudit data.dat play > before-2.profile 2>&1
+~~~
+
+Copy the logs to the host and use compare.py. The retained initial traces are called before-flight.log, current-flight.log and current-1.log.
+
+~~~sh
+python "$P/tests/compare.py" flight oldaudit-flight.log newaudit-flight.log newaudit-repeat.log
+python "$P/tests/compare.py" profile before-1.profile before-2.profile newaudit-1.profile newaudit-2.profile
+~~~
+
+On Windows compile the GL snapshot reader with LLVM-MinGW. Run inside a private scratch folder. The existing frames.txt list has one absolute path with forward slashes per line, each naming an 8 MiB guest RAM capture. Use the four cursor snapshots as a smaller fixture. Render each version in a separate folder with the same reader. Compare the selected frame and check the pixels inside the button inset and outside the two border extents. The GL program uses the active desktop driver. It does not emulate CRT scanout.
+
+~~~sh
+"$HOST_CC" -O2 -I"$P" "$P/tests/frames.c" -o "$P/local/frames.exe" -lopengl32 -lgdi32 -luser32
+"$P/local/frames.exe" . < frames.txt
+~~~
+
+The cache test returns 3 if the image is stale after changing texel data. The updated path must return 0, with zero reported GL errors and no unsupported draw commands. The original 253 private frames and hardware snapshots are not part of the repository. A matching game revision, inputs and camera are required before interpreting differences as visual defects.
+
+## Display layout and snow
+
+Run these in a scratch directory on the MiSTer after building the candidate instrument.
+The layout test enters the snowy Gyrocopter mission with simulated controls. It verifies
+the camera limits, checks the original callback and counts flakes that reach the last pixel
+row and outer strips over 540 flight updates.
+
+~~~sh
+export LD_LIBRARY_PATH=/media/fat/pinedra/lib
+PW64_ASPECT=4:3 ./newaudit data.dat 1450 layout
+PW64_ASPECT=16:9 ./newaudit data.dat 1450 layout
+~~~
+
+The local snapshots `snow-480.ram` and `snow-720.ram` include the projected flake list
+after 8 MiB of guest memory. Wide snapshots also include two 4200-byte HUD command maps
+before the flakes. Use the matching PW64_ASPECT when running frames.exe. Original 8 MiB
+captures can still be read in 4:3 mode and omit the extra particle data. Keep all captures
+private. The desktop renders check placement and GL errors but do not measure scanout.
+
+## OSD input capture
+
+Compile the fixture after generating the local headers. Run it as a standalone ARM
+program. It feeds synthetic events to private pipes, with a mock visibility marker
+and held-button and axis queries. It never grabs the real controller.
+
+~~~sh
+"$CC" -O2 -std=gnu11 -ffunction-sections -Wl,--gc-sections -I. tests/osd.c -lm -o local/osd-test
+~~~
+
+For a live check, toggle the MiSTer menu and check that /tmp/OSD_VISIBLE changes
+from 0 to 1 and back. Check the launch log for capture and return after releasing
+the controls. A missing marker requires the per-core setting in the README.
+
+## Flight cadence, screen shape and NEON
+
+Use a local build and a separate probe. The probe writes measurements at the
+end so serial output stays out of the measured flight. For the 480 comparison,
+put four logs named f1.profile, a1.profile, a2.profile and f2.profile in one
+folder. Run the 4:3, anamorphic, anamorphic and 4:3 legs in that order with `PW64_LOD=100`. Keep
+the 720 and extended LOD traces in a second folder. Set `PW64_4X3_HEIGHT=480` for the 640 x 480 baseline. The reference contains
+900 consecutive Hang Glider position samples. Compare by age in flight since
+a menu sound can move the first flight frame by a few ticks.
+
+~~~sh
+python tests/aspect_profile.py local/wide/ana480/logs
+python tests/flight_profile.py local/wide/lod720/logs local/wide/ana480/logs/f1.profile
+"$ARM_CC" -std=gnu11 -O2 -mcpu=cortex-a9 -mfloat-abi=hard -mfpu=neon -ffp-contract=off -fno-strict-aliasing -I. tests/unpack.c -o local/unpack-test
+~~~
+
+Run the unpack test on the ARM board after building the game locally. It compares
+the scalar and NEON output byte for byte before timing six alternating passes.
+Use `-DPW64_SCALAR` in a comparison build of native.c to force scalar unpacking.
+The flight report measures time between completed swaps, including any waits.
+It excludes the cut from the black hold to the first flight frame. The 30 fps
+path must submit exactly 450 flight images and advance all 900 updates.
+
+For a 4:3 resolution trial use the same model threshold setting on both legs.
+Run 480 with the original queue settings and 768 with the 720p60 queue settings.
+Check for a 1024 x 768 viewport, disabled multisampling, zero samples and the
+same 900 positions as the 640 x 480 reference. Use the layout and controls
+fixtures to check snow clipping and the camera sights at the new resolution.
