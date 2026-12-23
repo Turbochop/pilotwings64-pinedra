@@ -5,7 +5,7 @@ An unofficial native ARM port for the MiSTer FPGA. Pinedra GPU renders the game'
 
 ## Collection display settings
 
-With Collection's 0.1.1 game package, open **Pilotwings 64 > Settings**. Choose
+With the matching Collection update, open **Pilotwings 64 > Settings**. Choose
 **Graphics** and **Frame rate** before launching the game. All modes use the same cartridge and save.
 Collection starts in Normal unless you have saved an Enhanced preset.
 
@@ -50,6 +50,16 @@ The high-resolution 60 fps modes use bilinear filtering within the nearest mip l
 Other modes use trilinear filtering on mipmapped textures. Extended detail changes
 intermediate model thresholds. Outer visibility limits, terrain, collision and the flight
 simulation stay the same.
+
+Starting with 0.1.2, textures that repeat or mirror horizontally and clamp vertically
+can retain their original rows when uploaded. For power-of-two widths, the game fills
+the extra rows with the bottom edge and scales the vertical coordinates. This avoids a
+resize before filtering on the standard Pinedra core. Mipmap selection is unchanged.
+
+Menu selections respond to a lighter stick movement. Return the stick toward center
+before moving again. Flight controls and recorded demo inputs keep their original
+thresholds. On Start and Retry, the outgoing music fades under the selection sound
+and stays silent through the black transition.
 
 Widescreen expands the camera and visibility checks horizontally by one third. The vertical view,
 near and far distances, centered sights and photo framing stay the same. Left and right

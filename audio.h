@@ -30,6 +30,11 @@ static Sample *fxsample[120];
 static float fxvolume[120];
 static int voice,allocated[16],track,active;
 static float music_vol=.7f,sequence_trim=1.f;
+// Negative during ordinary playback. Zero holds just the outgoing song
+// silent until the guest starts its next sequence. The selection cue and
+// all effect voices have their own envelopes and remain at full volume.
+enum { DEPARTURE_SAMPLES=RATE/2 };
+static int music_departure=-1;
 static double tick,rate;
 static unsigned division;
 static int triggers,seqnotes;
@@ -155,6 +160,7 @@ static void music_start(int n){
  if(n<0||n>=31)return;
  const uint8_t *entry=rom+SEQ+4+n*8,*base=rom+SEQ+u32(entry);
  // Only BGM_SELECT_MENU gets a -1.5 dB trim. Keep game volume automation.
+ music_departure=-1;
  sequence_trim=n==2?.84139514f:1.f;
  division=u32(base+64);tick=0;tempo(120);
  memset(keys,0,sizeof keys);active=1;
@@ -248,13 +254,19 @@ static void mix_audio(void *unused,uint8_t *bytes,int length){
   int n=length/4-first;if(n>32)n=32;
   Stereo bus[32]={{0}},send[32]={{0}};
   if(active)events();
+  float song_gain=1.f;
+  if(music_departure>=0){
+   float x=music_departure/(float)DEPARTURE_SAMPLES;
+   song_gain*=x*x*(3-2*x);
+   music_departure=music_departure>n?music_departure-n:0;
+  }
   for(int j=0;j<32;j++){
    Note *k=keys+j;
    if(!k->wave)continue;
    Channel *c=channels+k->chan;
    int mix=(int)(c->send*127.f+.5f);
    float dry=room.wet[127-mix],wet=room.wet[mix];
-   float step=k->speed*c->bend,vol=k->volume*c->vol*music_vol*.65f*sequence_trim;
+   float step=k->speed*c->bend,vol=k->volume*c->vol*music_vol*.65f*sequence_trim*song_gain;
    for(int i=0;i<n;i++){
     if(!k->wave->end&&k->pos>=k->wave->count){k->wave=NULL;break;}
     // Pedal down delays note-off, while the envelope and sample keep

@@ -9,7 +9,7 @@ Use Python with the decompilation prerequisites and crunch64. These commands ass
 ~~~sh
 P=pilotwings64-pinedra
 python "$P/build.py" --decomp pw64 --cc "$ARM_CC" --strip "$ARM_STRIP" --nm "$MIPS_NM" --include "$SDK_INCLUDE" --libs "$SDK_LIB" -j 6
-python "$P/tests/package.py" "$P/dist/pilotwings64-mister-0.1.1.tar.gz" pw64/baserom.us.z64
+python "$P/tests/package.py" "$P/dist/pilotwings64-mister-0.1.2.tar.gz" pw64/baserom.us.z64
 python "$P/tests/regions.py" pw64/baserom.us.z64 "$P/local/fidelity/jp.z64"
 HOST_CC="$HOST_CC" python "$P/tests/music.py"
 python "$P/tests/build_audit.py" --tree "$P" --cc "$ARM_CC" --include "$SDK_INCLUDE" --libs "$SDK_LIB"

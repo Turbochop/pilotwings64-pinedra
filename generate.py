@@ -84,6 +84,28 @@ for routine,vehicle,yaw,pitch in [
  for axis,site in enumerate((yaw,pitch)):
   if site:look_calls[site]=(routine,vehicle,axis)
 look_seen=set()
+# Only the five discrete selectors that compare both signs against 0.75.
+# Keep each selector's own latch, including the shared one for pause and
+# results. No change to uvControllerGetStick, map panning or live axes.
+# tuple: routine entry -> (held flag address, access width)
+menu_selectors={
+ 0x802dd8e8:(0x80359d6a,'B'), # pilot
+ 0x8030ea54:(0x8036a8ca,'B'), # vehicle/class
+ 0x80312908:(0x8036be1c,'W'), # menuUtilCheckInputs
+ 0x80316634:(0x8036c124,'W'), # sound option
+ 0x8034926c:(0x8037dc70,'W'), # testMenuHandler
+}
+menu_seen=set()
+# demoGetInputs reads sDemoMode here. Playback keeps the recorded thresholds.
+assert word(rev['demoGetInputs'])==0x3c0e8035 and word(rev['demoGetInputs']+4)==0x8dcefad0
+def menu_limit(low,w):
+ latch,read=menu_selectors[low]
+ sign=-1 if w&0x8000 else 1
+ def bits(v):return num(struct.unpack('>I',struct.pack('>f',sign*v))[0])
+ # Corrected guest deflections, about 52% travel to move and 35% to rearm.
+ return (f'r[1]=W(0x8034fad0u)==2?{bits(.75)}:'
+         f'({read}({num(latch)})?{bits(.20)}:{bits(.40)});')
+
 def inst(a,w,delay=False):
  op=w>>26;i=w>>21&31;j=w>>16&31;k=w>>11&31;l=w>>6&31;q=w&63
  u=w&65535;d=u-65536 if u>=32768 else u
@@ -103,6 +125,9 @@ def inst(a,w,delay=False):
    labels.add(target);return f'goto {dest(target)};'
   return call(target)+'return;'
  if w==0:return ''
+ if low in menu_selectors and w in (0x3c013f40,0x3c01bf40):
+  menu_seen.add((low,a,w))
+  return menu_limit(low,w)
  if op in (2,3):
   target=0x80000000|(w&0x3ffffff)*4
   # Convert the bottom-up font baseline to an inclusive pixel row in
@@ -290,6 +315,10 @@ for idx,(low,high) in enumerate(units):
  groups[min(idx*len(groups)//len(units),len(groups)-1)]+=code
  addresses[low]=sym.get(low,fn(low))
 assert look_seen==look_calls.keys()
+assert len(menu_seen)==2*len(menu_selectors)
+for entry,(flag,access) in menu_selectors.items():
+ assert {w for fn_addr,_,w in menu_seen if fn_addr==entry}=={0x3c013f40,0x3c01bf40}
+ assert any(word(a)==(0x24420000|(flag&0xffff)) for a in range(entry,entry+0x240,4))
 for i,s in enumerate(groups):
  put('part%02d.c'%i,'#include "cpu.h"\n'+s)
 put('dispatch.c','#include "cpu.h"\nvoid indirect(uint32_t a){switch(a){\n'+''.join(f'case {num(a)}:{fn(a)}();return;\n' for a in addresses)+'default:bridge(a);}}\n')

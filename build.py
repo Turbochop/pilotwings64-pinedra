@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent
 WORK = ROOT / "local"
 REV = "4104217140bf8d51d9d5075f97e527a69367261f"
 URL = "https://github.com/n64decomp/pw64.git"
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 
 
 def run(*args, cwd=ROOT, **kwargs):

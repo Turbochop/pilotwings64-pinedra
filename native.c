@@ -133,6 +133,23 @@ static int menu_audio_busy(MenuAudio *m){
  }
  return 1;
 }
+// Start on the actual menu transition, not on the sound ID. Rings and
+// Sky Diving can also play TEST_START_FX without leaving gameplay.
+static void fade_departing_song(void){
+ if(device)SDL_LockAudioDevice(device);
+ music_departure=DEPARTURE_SAMPLES;
+ if(device)SDL_UnlockAudioDevice(device);
+}
+static void finish_departing_song(void){
+ if(device)SDL_LockAudioDevice(device);
+ if(music_departure>=0){
+  music_departure=0;
+  // The audible cue and its tail have drained. Do not freeze a fragment
+  // of the shared reverb in the SDL pause and resume it after black.
+  room_init();
+ }
+ if(device)SDL_UnlockAudioDevice(device);
+}
 static int briefing_shade;
 int briefing_faded(void){
  int done=briefing_shade==255;
@@ -150,6 +167,7 @@ void briefing_input(void (*handler)(void)){
   handler();
   if(r[2]>=6||(!device&&!limit))return;
   selected=r[2];accepted=frame;sound=(MenuAudio){0};
+  fade_departing_song();
  }else if(menu_audio_busy(&sound)){
   briefing_shade=sound.shade;
  }else{
@@ -162,6 +180,7 @@ void briefing_input(void (*handler)(void)){
 static int finish_menu_audio(int outgoing){
  MenuAudio sound={0};
  int retry=outgoing==6||outgoing==13,swaps=0;
+ if(retry)fade_departing_song();
  while(menu_audio_busy(&sound)){
   if(limit){
    int16_t buf[800*2];mix_audio(NULL,(uint8_t*)buf,sizeof buf);
@@ -230,6 +249,7 @@ static void present(void){
  }else if(departure_from>=0){
   if(state==4){
    int faded=finish_menu_audio(departure_from);
+   finish_departing_song();
    if(!limit)flight_buffer(departure_from,faded);
   }
   departure_from=-1;

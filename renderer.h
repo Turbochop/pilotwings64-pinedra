@@ -17,6 +17,7 @@ static int count_tex,draw_count,total_tri,uploads,missed_ops;
 // These are independent world tiles. Average the decoded, mirrored texels
 // once on upload. Leave cutouts, HUD, masks and atlases at their native size.
 static int world_mips;
+static int padded_tiles;
 static void mip_chain(uint8_t *pixels,int w,int h){
  int level=0;
  while(w>1||h>1){
@@ -39,7 +40,7 @@ static void mip_chain(uint8_t *pixels,int w,int h){
 
 static struct {
  Tile tiles[8];Vertex vertex[16],batch[3072];int count;
- int sp,mode,cycle,tex,tile,dxt,texsize,txw,txh,beachsize,vp[4],skip,expanded_main,ortho,anchor;
+ int sp,mode,cycle,tex,tile,dxt,texsize,txw,txh,upload_h,beachsize,vp[4],skip,expanded_main,ortho,anchor;
  uint32_t beach,env,fog,factors,applied_fog;
  int fog_on,dirty,num_lights;
  float zw[8];
@@ -55,7 +56,7 @@ static void tex_reset(void){
   free(cache[i].source);
  }
  memset(texture_head,0,sizeof texture_head);
- count_tex=world_mips=0;
+ count_tex=world_mips=padded_tiles=0;
 }
 static int wrap(int v,int n,int mirror){
  if(!mirror)return v;
@@ -122,6 +123,16 @@ static int bind_tile(int id,int world){
  if(swapped)bytes=(bytes+7)&~7;
  if((unsigned)bytes>sizeof ram-addr)return 0;
  gfx.txw=tw;gfx.txh=th;
+ // Pinedra resamples non-power-of-two textures if either axis repeats.
+ // Keep the S period intact and extend only the clamped bottom edge.
+ // Derive this before cache lookup so hits use the same UVs as uploads.
+ gfx.upload_h=th;
+ if(!(t->ms&2)&&(t->mt&2)&&!(tw&(tw-1))&&(th&(th-1))){
+  int rows=1;
+  while(rows<th)rows<<=1;
+  // tw divides the 65536-texel buffer, so rounding th up still fits.
+  gfx.upload_h=rows;
+ }
  unsigned bucket=((addr>>3)^(addr>>12))&511;
  for(int i=texture_head[bucket]-1;i>=0;i=texture_next[i]-1){
   Texture *x=cache+i;
@@ -172,6 +183,11 @@ static int bind_tile(int id,int world){
    }
   }
  }
+ if(gfx.upload_h!=th){
+  const uint8_t *edge=pixels+4*tw*(th-1);
+  for(int j=th;j<gfx.upload_h;j++)memcpy(pixels+4*tw*j,edge,4*tw);
+  padded_tiles++;
+ }
  glGenTextures(1,&x->name);glBindTexture(GL_TEXTURE_2D,x->name);
  glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
  glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
@@ -184,7 +200,7 @@ static int bind_tile(int id,int world){
   if(sky||t->fmt==4)format=GL_LUMINANCE8;
   else if(t->fmt==3)format=GL_LUMINANCE8_ALPHA8;
  }
- glTexImage2D(GL_TEXTURE_2D,0,format,tw,th,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+ glTexImage2D(GL_TEXTURE_2D,0,format,tw,gfx.upload_h,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
  if(mip)mip_chain(pixels,tw,th);
  uploads++;
  return 1;
@@ -273,6 +289,18 @@ static void mask_blend(int use_alpha,uint32_t color){
  glTexEnvi(GL_TEXTURE_ENV,GL_COMBINE_ALPHA,GL_REPLACE);
  glTexEnvi(GL_TEXTURE_ENV,GL_SOURCE0_ALPHA,use_alpha?GL_PRIMARY_COLOR:GL_TEXTURE);
 }
+// Bind first so the second image uses its own padding, independent of
+// the first image. Preserve its original tile scale and shift.
+static void map_second(const Tile *q,float second[][2],int n){
+ float sx=q->ss<=10?1.f/(1<<q->ss):(1<<(16-q->ss));
+ float sy=q->ts<=10?1.f/(1<<q->ts):(1<<(16-q->ts));
+ float h=fmaxf(1,q->height);
+ if(gfx.upload_h!=gfx.txh)h*=gfx.upload_h/(float)gfx.txh;
+ for(int i=0;i<n;i++){
+  second[i][0]=(second[i][0]*sx/32-q->s*.25f)/fmaxf(1,q->width);
+  second[i][1]=(second[i][1]*sy/32-q->t*.25f)/h;
+ }
+}
 static void draw(int rect,int tile){
  int n=gfx.count;if(!n)return;gfx.count=0;
  int sky=!rect&&gfx.combine==0xfc627fff&&gfx.comb2==0x1ffcfc38;
@@ -327,7 +355,7 @@ static void draw(int rect,int tile){
  toggle(GL_ALPHA_TEST,tex&&!sky&&(blend||t->fmt==3||(gfx.mode&0x1000)));
  glAlphaFunc(GL_GREATER,blend?.015f:.43f);
  if(tex){
-  float sx=(rect?1:gfx.sx)/(32*gfx.txw),sy=(rect?1:gfx.sy)/(32*gfx.txh);
+  float sx=(rect?1:gfx.sx)/(32*gfx.txw),sy=(rect?1:gfx.sy)/(32*gfx.upload_h);
   if(!rect){
    sx*=t->ss<=10?1.f/(1<<t->ss):(1<<(16-t->ss));
    sy*=t->ts<=10?1.f/(1<<t->ts):(1<<(16-t->ts));
@@ -340,7 +368,7 @@ static void draw(int rect,int tile){
     if((W(V_D_802B6E30+id*4)&0x7fffff)==(gfx.image&0x7fffff)){radar=1;break;}
    }
   }
-  float s0=t->s/(4.f*gfx.txw),t0=t->t/(4.f*gfx.txh);
+  float s0=t->s/(4.f*gfx.txw),t0=t->t/(4.f*gfx.upload_h);
   if(radar){s0-=.5f/gfx.txw;t0-=.5f/gfx.txh;}
   map_uv(gfx.batch,n,sx,sy,s0,t0);
   glEnableClientState(GL_TEXTURE_COORD_ARRAY);
@@ -404,18 +432,10 @@ static void draw(int rect,int tile){
   total_tri+=n/3*(cloud==CLOUD_HAZE?3:2);draw_count+=cloud==CLOUD_HAZE?3:2;
   return;
  }
- if(dual||beach){
-  Tile *q=gfx.tiles+(dual?1-tile:0);
-  float sx=q->ss<=10?1.f/(1<<q->ss):(1<<(16-q->ss));
-  float sy=q->ts<=10?1.f/(1<<q->ts):(1<<(16-q->ts));
-  for(int i=0;i<n;i++){
-   second[i][0]=(second[i][0]*sx/32-q->s*.25f)/fmaxf(1,q->width);
-   second[i][1]=(second[i][1]*sy/32-q->t*.25f)/fmaxf(1,q->height);
-  }
- }
  if(tex&&dual){
   glActiveTexture(GL_TEXTURE1);glClientActiveTexture(GL_TEXTURE1);
   glEnable(GL_TEXTURE_2D);bind_tile(1-tile,0);
+  map_second(gfx.tiles+1-tile,second,n);
   glEnableClientState(GL_TEXTURE_COORD_ARRAY);
   glTexCoordPointer(2,GL_FLOAT,0,second);
   glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_MODULATE);
@@ -435,6 +455,7 @@ static void draw(int rect,int tile){
   // The second image sits at TMEM offset 0x100, but has a separate RAM pointer.
   int base=gfx.tiles[0].base;gfx.tiles[0].base=0;
   if(bind_tile(0,0)){
+   map_second(gfx.tiles,second,n);
    glEnable(GL_BLEND);glDepthMask(GL_FALSE);
    glTexCoordPointer(2,GL_FLOAT,0,second);glDrawArrays(GL_TRIANGLES,0,n);
   }
@@ -767,5 +788,5 @@ static void render_frame(uint32_t dl){
  if(age>=0&&age<ramp){
   float x=1-age/(float)ramp;overlay(x*x*(3-2*x),0);
  }
- if(frame%180==0&&(frame||uploads))printf("Draw %d groups %d tris %d textures %d new %d mips %d gl=%04x\n",frame,draw_count,total_tri,count_tex,uploads,world_mips,glGetError());
+ if(frame%180==0&&(frame||uploads))printf("Draw %d groups %d tris %d textures %d new %d mips %d gl=%04x padded %d\n",frame,draw_count,total_tri,count_tex,uploads,world_mips,glGetError(),padded_tiles);
 }
