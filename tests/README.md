@@ -9,7 +9,7 @@ Use Python with the decompilation prerequisites and crunch64. These commands ass
 ~~~sh
 P=pilotwings64-pinedra
 python "$P/build.py" --decomp pw64 --cc "$ARM_CC" --strip "$ARM_STRIP" --nm "$MIPS_NM" --include "$SDK_INCLUDE" --libs "$SDK_LIB" -j 6
-python "$P/tests/package.py" "$P/dist/pilotwings64-mister-0.1.2.tar.gz" pw64/baserom.us.z64
+python "$P/tests/package.py" "$P/dist/pilotwings64-mister-0.1.3.tar.gz" pw64/baserom.us.z64
 python "$P/tests/regions.py" pw64/baserom.us.z64 "$P/local/fidelity/jp.z64"
 HOST_CC="$HOST_CC" python "$P/tests/music.py"
 python "$P/tests/build_audit.py" --tree "$P" --cc "$ARM_CC" --include "$SDK_INCLUDE" --libs "$SDK_LIB"
@@ -81,6 +81,39 @@ On Windows compile the GL snapshot reader with LLVM-MinGW. Run inside a private 
 ~~~
 
 The cache test returns 3 if the image is stale after changing texel data. The updated path must return 0, with zero reported GL errors and no unsupported draw commands. The original 253 private frames and hardware snapshots are not part of the repository. A matching game revision, inputs and camera are required before interpreting differences as visual defects.
+
+## Return fades
+
+Run the snapshot reader at both 4:3 heights and both wide settings. Its built-in
+test walks all 16 state IDs. It checks the two setup clears, the short Options
+panels, the 15-step fades, vehicle selection's 26-command first step and the
+full Congratulations scene between results and vehicle selection. A separate
+check exercises the album in briefing, pause, results and Options. It overwrites
+the window between incremental updates and verifies that the stored marker
+survives, the rest of the image is clean and the target is released on exit.
+
+On MiSTer, start Options and visit Sound and Photo Album. Let the title run into
+an attract demo and try Hint → View Demo. Check the pilot introduction, the
+return to the title, the Cannonball tally, credits and both exits from results.
+Review a photo from pause and after a flight. Look for horizontal bands or old
+menu borders. Each album visit should log `Album page`. A driver that cannot
+allocate the offscreen target logs `Album target unavailable` and falls back to
+window preservation for that visit only.
+For the medal route, earn a new medal, choose Next on the breakdown and Next
+on the total, then check the fade into Congratulations and the return to vehicle
+selection. A score that leaves the medal unchanged can bypass this sequence.
+
+## Aircraft shadows
+
+The snapshot reader requests an 8-bit stencil buffer. Its built-in shadow check uses two
+faces and three receiver depths. Only the receiver between the faces should darken. The
+test checks that scene depth survives and the mask clears before the next picture.
+It runs even with empty standard input.
+
+On ARM, run `2300 mountain` for Hawk's descent. At flight ticks 1066–1067 and 1078–1079
+the shadow column must stay attached to the glider across sharp changes in ground
+height. The game can still choose its flat model over water. Run `1250 bird20` and
+`1250 bird60` to check the Birdman column and its heading.
 
 ## Display layout and snow
 

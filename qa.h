@@ -252,7 +252,7 @@ static void check_bird(int state){
  if(t==3*bird_hz){
   check(taps==15&&fabsf(power-3.523f)<.01f&&peak==3.8f,"Birdman repeated taps");
   uint32_t obj=V_D_80263780+W(V_D_80350470)*0x40;
-  check(H(obj)==0x13c&&H(obj+2)<300,"Birdman shadow model");
+  check(H(obj)==0x13d&&H(obj+2)<300,"Birdman shadow volume");
   uint32_t m=V_D_80265080+H(obj+2)*64;
   float sx=guest_float(m+16),sy=guest_float(m+20);
   float fx=guest_float(bm+32),fy=guest_float(bm+36);
@@ -292,6 +292,16 @@ static void test_mountain(int state,int lark){
  if(state!=5)return;
  uint32_t hg=W(V_D_803676F0);
  if(!live_glider()||!next||B(hg+0x8c)>1){printf("Descent interrupted at %d\n",age);exit(29);}
+ // The old terrain sample displaced the flat shadow by 45 m at this ridge.
+ // Check both sides of the drop and the return before the turn to the coast.
+ if(!lark&&(age==1066||age==1067||age==1078||age==1079)){
+  uint32_t slot=W(V_D_80350470);
+  check(slot<100,"downhill shadow slot");
+  uint32_t obj=V_D_80263780+slot*64;
+  check(H(obj)==0x112&&H(obj+2)<300,"downhill shadow volume");
+  uint32_t pos=V_D_80265080+H(obj+2)*64+48;
+  check(W(pos)==W(hg+0x40)&&W(pos+4)==W(hg+0x44),"downhill shadow origin");
+ }
  float time=age/60.f;
  if(guest_float(0x80368304)==0&&!pull)pull=age;
  if(guest_float(0x80368308)==1&&!bank)bank=age;

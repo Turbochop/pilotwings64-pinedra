@@ -3,6 +3,17 @@
 An unofficial native ARM port for the MiSTer FPGA. Pinedra GPU renders the game's display lists at
 1024 x 768 at 4:3 by default. This build uses the US cartridge, a 60 Hz update and stereo audio.
 
+## Changes in 0.1.3
+
+The Hang Glider, Rocket Belt, Gyrocopter and Birdman use the game's shadow
+volumes where the original selects them. The renderer uses the stencil buffer
+to darken the visible surface beneath the aircraft, including floating landing pads.
+
+Fades through menus, demonstrations and medal presentations keep the display
+buffer layout stable. Photo pages now build up in a separate image. If the
+driver cannot allocate that image, the game falls back to preserving the
+window during that album visit. Existing saves and extracted data still work.
+
 ## Collection display settings
 
 With the matching Collection update, open **Pilotwings 64 > Settings**. Choose

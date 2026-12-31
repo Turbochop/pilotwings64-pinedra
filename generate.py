@@ -234,14 +234,10 @@ addresses={}
 for idx,(low,high) in enumerate(units):
  code='void '+fn(low)+'(void){\n'
  code+=f'TRACE({num(low)});\n'
- # Use the game's alternative terrain-aligned shadow instead of a volume.
- # The first argument is the solid column, the second is its flat counterpart.
  if sym.get(low)=='snowUpdate':
   code+='{extern void snow_begin(void);snow_begin();}\n'
  if sym.get(low)=='uvGfxBegin':
   code+='{extern void aspect_begin(void);aspect_begin();}\n'
- if sym.get(low)=='shadow_80334454':
-  code+='if(r[4]==0x112||r[4]==0x120||r[4]==0x129||r[4]==0x13d)r[4]=r[5];\n'
  if sym.get(low)=='hangGliderMovementFrame':
   code+='extern void glider_look_begin(uint32_t,uint32_t);glider_look_begin(r[4],r[5]);\n'
  if sym.get(low)=='func_802EE640':

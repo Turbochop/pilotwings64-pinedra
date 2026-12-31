@@ -278,7 +278,7 @@ static void present(void){
   // Keep every incremental update in the album and partial menu lists.
   // Track the unrendered lists too, so a fade retains the right buffer.
   if(half_rate&&!keep_menu&&((frame-start_frame)&1)&&!black_since&&
-     W(V_gGfxFrameTimeFixed)!=0x3727c5ac&&
+     !photo_page()&&
      (n>=160||state==2||state==5||state==6||state==13)){
    scene_opacity(dl,n);
    keep_menu=1;

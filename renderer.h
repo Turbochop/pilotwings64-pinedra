@@ -48,6 +48,8 @@ static struct {
  struct {uint8_t color[3];int8_t dir[3];} lights[8];
  struct {uint32_t image;int size,dxt,base;} block[2];
  uint32_t image,geom,combine,comb2,prim,fill,fb;
+ uint32_t shadow_list;
+ unsigned shadow_ref;
  float sx,sy;
 } gfx;
 static void tex_reset(void){
@@ -602,7 +604,37 @@ static void run_list(uint32_t at,int level){
     if(c[3]==255||!c[3])printf("Full fade %d shade %d alpha %d\n",frame,c[0],c[3]);
    }
    break;}
-  case 6:run_list(v,level+1);if(arg)return;break;
+  case 6:{
+   // uvGfxStateDrawDL draws the same column twice. The N64 writes black
+   // over visible back faces with the depth buffer bound as a color image.
+   // Mark those samples in stencil instead, keeping scene depth intact.
+   int back=!level&&!arg&&(gfx.fb&0x7fffff)==0x3da800&&
+            (gfx.geom&0x3001)==0x1001&&gfx.combine==0xfcffffff&&gfx.comb2==0xfffffc38;
+   int front=!level&&!arg&&gfx.shadow_list&&v==gfx.shadow_list&&
+             (gfx.geom&0x3001)==0x2001&&gfx.combine==0xfcffffff&&gfx.comb2==0xfffe7838;
+   if(back||front){
+    draw(0,gfx.tile);
+    glEnable(GL_STENCIL_TEST);
+    if(back){
+     gfx.shadow_list=v;
+     glStencilFunc(GL_ALWAYS,++gfx.shadow_ref,0xff);
+     glStencilOp(GL_KEEP,GL_KEEP,GL_REPLACE);
+     glColorMask(GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE);
+    }else{
+     // Only the surface between the two faces receives the model's tint.
+     glStencilFunc(GL_NOTEQUAL,gfx.shadow_ref,0xff);
+     glStencilOp(GL_KEEP,GL_KEEP,GL_KEEP);
+    }
+   }
+   run_list(v,level+1);
+   if(back||front){
+    draw(0,gfx.tile);
+    if(back)glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+    else gfx.shadow_list=0;
+    glDisable(GL_STENCIL_TEST);
+   }
+   if(arg)return;
+   break;}
   case 0xb6:gfx.geom&=~v;break;
   case 0xb7:gfx.geom|=v;break;
   case 0xb8:return;
@@ -703,22 +735,21 @@ static int hold_picture(int outgoing){
  if(wide)memcpy(held_anchors,anchors,sizeof anchors);
  return 1;
 }
-// These menus draw full scenes until the common fade-only lists. At
-// high resolution, replay the scene for a fade just as in flight. Pinedra cannot
-// preserve a previous image after the framebuffer row stride changes.
-static int menu_replay(void){
- return high_resolution()&&(last==0||last==10||last==11||last==3||last==12)
-        &&W(V_gGfxFrameTimeFixed)!=0x3727c5ac;
-}
+// snap.c alone uses this fixed timestep, both in flight and in the menus.
+// A short list by itself says nothing about whether the last picture is needed.
+static int photo_page(void){return W(V_gGfxFrameTimeFixed)==0x3727c5ac;}
 static int scene_opacity(uint32_t dl,unsigned count){
- if(scene_state!=last){scene_state=last;scene_list=0;fade_steps=0;}
- if(last!=2&&last!=5&&last!=6&&last!=13&&!menu_replay())return -1;
- if(count>=160){scene_list=dl;fade_steps=0;return -1;}
+ int album=photo_page();
+ if(scene_state!=last||album){scene_state=last;scene_list=0;fade_steps=0;}
+ if(album)return -1;
+ // Options redraws the border, background and labels in only 80 commands.
+ // Setup (4 and 9) sends two short clears. Never replay a previous state.
+ if(count>=160||(last==7&&count>26)){scene_list=dl;fade_steps=0;return -1;}
  if(!scene_list)return -1;
  if(fade_steps&&(count==20||count==12)){fade_steps++;return 255;}
  unsigned at=17;
- if(count==26&&menu_replay()&&W(dl+17*8)!=0x04300040)at++;
- if((count!=25&&!(count==26&&menu_replay()))||
+ if(count==26&&W(dl+17*8)!=0x04300040)at++;
+ if((count!=25&&count!=26)||
     W(dl+at*8)!=0x04300040||W(dl+(at+1)*8)!=0xbf000000){
   scene_list=0;fade_steps=0;return -1;
  }
@@ -733,7 +764,7 @@ static void draw_picture(uint32_t dl,int fade,int retain){
  memset(&gfx,0,sizeof gfx);gfx.dirty=1;gfx.num_lights=1;gfx.prim=gfx.env=0xffffffff;gfx.vp[2]=640;gfx.vp[3]=480;
  glViewport(0,0,screen_width(),screen_height());
  glDisable(GL_SCISSOR_TEST);glDepthMask(GL_TRUE);
- glClearColor(0,0,0,1);glClear((retain?0:GL_COLOR_BUFFER_BIT)|GL_DEPTH_BUFFER_BIT);
+ glClearColor(0,0,0,1);glClear((retain?0:GL_COLOR_BUFFER_BIT)|GL_DEPTH_BUFFER_BIT|GL_STENCIL_BUFFER_BIT);
  if(fade==255)return;
  glEnable(GL_SCISSOR_TEST);glScissor(0,0,screen_width(),screen_height());
  glDepthFunc(GL_LEQUAL);glShadeModel(GL_SMOOTH);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
@@ -758,19 +789,68 @@ static void darken_departure(int step){
  float t=step/(float)FLIGHT_FADE_STEPS;
  draw_picture(scene_list,(int)(255*t*t*(3-2*t)+.5f),0);
 }
+// The album is built over many guest frames. Keep its color image offscreen
+// so the window's row stride never has to change to sample a previous swap.
+// Depth and stencil, like the ordinary renderer's, are cleared every frame.
+static GLuint album_fbo,album_color,album_depth;
+static int album_fallback;
+static void close_album(void){
+ if(album_fbo)glDeleteFramebuffersEXT(1,&album_fbo);
+ if(album_depth)glDeleteRenderbuffersEXT(1,&album_depth);
+ if(album_color)glDeleteTextures(1,&album_color);
+ album_fbo=album_depth=album_color=0;
+ if(album_fallback){pnd_gl_preserve(0);album_fallback=0;}
+}
+static void open_album(void){
+ int w=screen_width(),h=screen_height();
+ glGenFramebuffersEXT(1,&album_fbo);
+ glGenTextures(1,&album_color);
+ glGenRenderbuffersEXT(1,&album_depth);
+ if(album_fbo&&album_color&&album_depth){
+  glBindTexture(GL_TEXTURE_2D,album_color);
+  glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+  glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,w,h,0,GL_RGBA,GL_UNSIGNED_BYTE,NULL);
+  glBindTexture(GL_TEXTURE_2D,0);
+  glBindFramebufferEXT(GL_FRAMEBUFFER_EXT,album_fbo);
+  glFramebufferTexture2DEXT(GL_FRAMEBUFFER_EXT,GL_COLOR_ATTACHMENT0_EXT,GL_TEXTURE_2D,album_color,0);
+  glBindRenderbufferEXT(GL_RENDERBUFFER_EXT,album_depth);
+  glRenderbufferStorageEXT(GL_RENDERBUFFER_EXT,GL_DEPTH24_STENCIL8_EXT,w,h);
+  glBindRenderbufferEXT(GL_RENDERBUFFER_EXT,0);
+  glFramebufferRenderbufferEXT(GL_FRAMEBUFFER_EXT,GL_DEPTH_ATTACHMENT_EXT,GL_RENDERBUFFER_EXT,album_depth);
+  glFramebufferRenderbufferEXT(GL_FRAMEBUFFER_EXT,GL_STENCIL_ATTACHMENT_EXT,GL_RENDERBUFFER_EXT,album_depth);
+  if(glCheckFramebufferStatusEXT(GL_FRAMEBUFFER_EXT)==GL_FRAMEBUFFER_COMPLETE_EXT){
+   printf("Album page %dx%d state %d frame %d\n",w,h,last,frame);
+   return;
+  }
+  glBindFramebufferEXT(GL_FRAMEBUFFER_EXT,0);
+ }
+ close_album();
+ // A driver without a usable render target can still show partial pages.
+ puts("Album target unavailable, using preserved window");
+ pnd_gl_preserve(1);album_fallback=1;
+}
+static void draw_album(uint32_t dl){
+ int retain=album_fbo||album_fallback;
+ if(!retain)open_album();
+ else if(album_fbo)glBindFramebufferEXT(GL_FRAMEBUFFER_EXT,album_fbo);
+ draw_picture(dl,-1,retain);
+ if(album_fbo){
+  int w=screen_width(),h=screen_height();
+  glDisable(GL_SCISSOR_TEST);
+  glBindFramebufferEXT(GL_DRAW_FRAMEBUFFER_EXT,0);
+  glBlitFramebufferEXT(0,0,w,h,0,0,w,h,GL_COLOR_BUFFER_BIT,GL_NEAREST);
+  glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT,0);
+ }
+}
 static void render_frame(uint32_t dl){
- static int state=-1,keep=-1;
+ static int state=-1;
  unsigned count=W(V_gGfxElementCount);
  int fade=scene_opacity(dl,count);
- int album=W(V_gGfxFrameTimeFixed)==0x3727c5ac;
- // Full flight scenes and their fades own all pixels, including both
- // setup clears. Keep the previous buffer only for incremental screens.
- int want=album||(last!=2&&last!=4&&last!=5&&last!=6&&last!=13);
- // At high resolution avoid a full-size back-buffer copy when this list clears it.
- if(menu_replay()&&(count>=160||fade>=0))want=0;
- if(keep!=want){pnd_gl_preserve(want);keep=want;}
  if(state!=last||count_tex>1100){tex_reset();state=last;}
- draw_picture(dl,fade,fade<0&&want&&(count<160||album));
+ if(photo_page()){draw_album(dl);return;}
+ if(album_fbo||album_fallback)close_album();
+ draw_picture(dl,fade,0);
  if(fade>=0){
   if(count==12)printf("Scene fade state %d steps %d frame %d gl=%04x\n",last,fade_steps,frame,glGetError());
   return;

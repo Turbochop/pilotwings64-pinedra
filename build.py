@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent
 WORK = ROOT / "local"
 REV = "4104217140bf8d51d9d5075f97e527a69367261f"
 URL = "https://github.com/n64decomp/pw64.git"
-VERSION = "0.1.2"
+VERSION = "0.1.3"
 
 
 def run(*args, cwd=ROOT, **kwargs):
@@ -95,7 +95,8 @@ def main():
         run(args.cc, *flags, "-c", unit, "-o", obj)
         return obj
 
-    parts = sorted(WORK.glob("part*.c")) + [WORK / "dispatch.c"]
+    # Keep the same link order as the MiSTer verification build.
+    parts = [WORK / "dispatch.c"] + sorted(WORK.glob("part*.c"))
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
         objs = list(pool.map(compile_unit, parts))
     libs = args.libs.resolve()
