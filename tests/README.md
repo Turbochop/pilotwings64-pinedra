@@ -9,7 +9,7 @@ Use Python with the decompilation prerequisites and crunch64. These commands ass
 ~~~sh
 P=pilotwings64-pinedra
 python "$P/build.py" --decomp pw64 --cc "$ARM_CC" --strip "$ARM_STRIP" --nm "$MIPS_NM" --include "$SDK_INCLUDE" --libs "$SDK_LIB" -j 6
-python "$P/tests/package.py" "$P/dist/pilotwings64-mister-0.1.3.tar.gz" pw64/baserom.us.z64
+python "$P/tests/package.py" "$P/dist/pilotwings64-mister-0.1.4.tar.gz" pw64/baserom.us.z64
 python "$P/tests/regions.py" pw64/baserom.us.z64 "$P/local/fidelity/jp.z64"
 HOST_CC="$HOST_CC" python "$P/tests/music.py"
 python "$P/tests/build_audit.py" --tree "$P" --cc "$ARM_CC" --include "$SDK_INCLUDE" --libs "$SDK_LIB"
@@ -55,15 +55,17 @@ Set SAVE_COPY to a copy of an existing initialized file with slot 1 in use. The 
 
 ## Presentation and timing
 
-Launch the instrument through the Pinedra Collection 125 MHz core with a private mapping. The test sends its own inputs and exits at 900 flight presentations. Each process starts from zeroed guest state. Leave display configuration untouched. The first series ran old, new, new, old. The black-swap trial and final series each added two candidate runs.
+Launch the instrument through the Pinedra Collection 125 MHz core with a private mapping. The test sends its own inputs and exits at 900 flight updates. Each process starts from zeroed guest state. Leave display configuration untouched. The first series ran old, new, new, old. The black-swap trial and final series each added two candidate runs.
 
 ~~~sh
 export LD_LIBRARY_PATH=/media/fat/pinedra/lib PND_VSYNC=1 PND_SPLASH=0
 unset PND_240P
+export PW64_PROFILE_ALL=1  # Compare the same 900 images at 60 Hz.
 ./oldaudit data.dat play > before-1.profile 2>&1
 ./newaudit data.dat play > newaudit-1.profile 2>&1
 ./newaudit data.dat play > newaudit-2.profile 2>&1
 ./oldaudit data.dat play > before-2.profile 2>&1
+unset PW64_PROFILE_ALL
 ~~~
 
 Copy the logs to the host and use compare.py. The retained initial traces are called before-flight.log, current-flight.log and current-1.log.
@@ -83,6 +85,18 @@ On Windows compile the GL snapshot reader with LLVM-MinGW. Run inside a private 
 The cache test returns 3 if the image is stale after changing texel data. The updated path must return 0, with zero reported GL errors and no unsupported draw commands. The original 253 private frames and hardware snapshots are not part of the repository. A matching game revision, inputs and camera are required before interpreting differences as visual defects.
 
 ## Return fades
+
+Run the current audit executable headless with the US data. The first check
+watches all six automatic demos. The second opens Hint, then View Demo, and
+leaves it playing until it returns to the briefing. Both verify one uninterrupted
+15-step fade per flight, including the two glider recordings that reach Results
+early. The existing hint test also exercises a manual skip.
+
+~~~sh
+./newaudit data.dat 41000 demofade
+./newaudit data.dat 5000 viewfade
+./newaudit data.dat 1800 hint
+~~~
 
 Run the snapshot reader at both 4:3 heights and both wide settings. Its built-in
 test walks all 16 state IDs. It checks the two setup clears, the short Options
@@ -114,6 +128,9 @@ cat source.txt
 head -1 pinned.txt
 sha256sum pilotwings64
 ~~~
+
+For 0.1.4 the archive SHA-256 is `e77d9dfdbd61ed0dbf94b1b0e1f98471215dadc7e2ec9ae70c8b2bf64358003f`
+and the executable SHA-256 is `0323b51dfa014ac57a99d156487ac064ee81babd0ee1d8a0b5da8fbe6aeb045c`.
 
 For 0.1.3 the archive SHA-256 is `585700fa440cdab68878fd2509e65b9bc7c410a7cf31e2dbbbb0d2dd7b900e49`
 and the executable SHA-256 is `cb8dd08cadc02e0d638db458ab0d724d1523e5bbf47358e8082c1fc4b68737cf`.
@@ -237,3 +254,96 @@ Run 480 with the original queue settings and 768 with the 720p60 queue settings.
 Check for a 1024 x 768 viewport, disabled multisampling, zero samples and the
 same 900 positions as the 640 x 480 reference. Use the layout and controls
 fixtures to check snow clipping and the camera sights at the new resolution.
+
+## Flight clock
+
+From the project root, exercise the 60 Hz scheduler without game data or a GPU.
+
+~~~sh
+cc -std=c11 -O2 -I. tests/flight_clock.c -lm -o local/flight-clock-test
+./local/flight-clock-test
+~~~
+
+The test covers regular swaps, 20–42 ms render intervals, recovery, long stalls,
+pause, photos and fades. The GL reader above also forces a missed draw just
+before the last demo picture is faded out and checks all 15 steps.
+
+Leave `PW64_PROFILE_ALL` unset to profile normal play. Compare the same guest
+updates with `flight_profile.py`, including every position and frustum sample.
+A 60 Hz run can have up to three consecutive `Omitted` entries when behind.
+Measure intervals between completed swaps, including time spent on intervening
+updates. Use `PW64_PROFILE_ALL=1` only in the audit executable for fixed image
+comparisons with `compare.py profile`. The 30 fps schedule is unchanged.
+
+## Fast3D geometry reuse
+
+After generating the local guest headers, build the standalone regression test from
+the port directory. It needs no cartridge data or OpenGL context at runtime.
+
+~~~sh
+"$HOST_CC" -std=gnu11 -O2 -Wall -Wextra -Werror -I. tests/geometry.c -o local/geometry-test
+./local/geometry-test
+~~~
+
+The test compares vertex loads against the scalar decoder, including edits at
+the same address, unaligned reads and the wrap at the end of guest RAM.
+It expands the indexed batches again and checks every corner against the
+original triangle stream, including partial slot reloads and a full 3,072
+element batch with no shared vertices. Repeat on ARM with the game's NEON flags.
+
+For visual regression checks, render the same captured lists with both paths
+and compare the complete color and packed depth/stencil buffers on desktop.
+Check both the first submission and a second submission with the cache warm.
+On Pinedra, submit a warm-up frame and read color immediately after each swap.
+Reading before the swap while depth or stencil is live can return an older frame.
+
+## Smoke coverage
+
+~~~sh
+"$HOST_CC" -std=c11 -O2 -Wall -Wextra -Werror -I"$P" "$P/tests/smoke_mask.c" -lm -o "$P/local/smoke_mask"
+"$P/local/smoke_mask"
+~~~
+
+The test moves one faint texel through every location in a synthetic 64 x 64
+texture and checks conservative coverage in all eight orientations across
+six projected sizes and positions. It also checks empty and solid textures.
+Keep the left and top edges fixed so Pinedra starts interpolation at the
+same position. Desktop pixel comparisons alone can miss a rounding change.
+
+For the Class B Gyrocopter Test 1 regression, compare both renderers on
+each identical list through the countdown and ascent. Warm up each surface,
+read RGBA after each swap, and compare every byte. Count two triangles per
+fully rejected quad. Check the original scissor again on the following draw.
+Record frame times in a separate pass with no readback or duplicate draws.
+
+## Controller pages and map zoom
+
+Run these from the port directory after build.py, using the extracted data pack.
+The page test composes every page without OpenGL, checks the pixel hashes, rejects
+a damaged background and checks analogue, digital and recorded zoom input.
+The second test runs the translated shuttle update with seven time steps.
+
+~~~sh
+"$HOST_CC" -std=gnu11 -O2 -I. tests/controls.c -lm -o local/controls-test
+./local/controls-test "$DATA/pilotwings64.dat"
+python tests/shuttle.py
+~~~
+
+Compare all seven pages with Controller set to MiSTer and N64. Inspect the moving
+right-stick caps on a multi-test mission. On both maps check partial and full travel,
+rotation, exit and return to flight at 30 and 60 fps. In 4:3 watch the long glider
+messages for a folded right ear. The message takes priority over the idle flick.
+
+## Custom artwork
+
+The normal build uses Python and the two compressed custom art files in controls/.
+The HUD file holds the user-designed MiSTerkun controller, stick cap, eye poses
+and eight animation tracks. The panel file holds sparse transparent controller and
+callout layers, animation tiles and layout coordinates. It contains no background or
+caption images. The game reads those from the same verified data pack used in 0.1.3.
+
+To edit the high-resolution design, install @napi-rs/canvas 0.1.100 in a separate
+Node workspace, point NODE_PATH at its node_modules and run
+`node controls/pack.cjs /path/to/baserom.us.z64`. It measures the original
+caption boxes and chooses background donor coordinates from the US image.
+Rebuild and inspect the seven pages before refreshing the reference hashes.

@@ -3,6 +3,22 @@
 An unofficial native ARM port for the MiSTer FPGA. Pinedra GPU renders the game's display lists at
 1024 x 768 at 4:3 by default. This build uses the US cartridge, a 60 Hz update and stereo audio.
 
+## Changes in 0.1.4
+
+- **Controller** defaults to MiSTer. MiSTerkun follows recorded inputs in demos,
+  blinks, looks around and occasionally flicks an ear. All seven Control pages show the
+  standard layout. Mission prompts use the matching buttons, and the right-stick caps
+  follow the music. Choose N64 for the original graphics and text.
+- **Analogue camera** works in Normal and Enhanced. Tilt the right stick up or down
+  for proportional zoom on the mission and replay maps. Recorded demos keep their
+  original inputs. Neither setting changes button bindings.
+- The 60 fps flight loop can catch up after a slow frame. Vertex reuse, indexed batches
+  and tighter bounds on transparent shuttle smoke reduce rendering work. Smoke buildup
+  and dissipation use an estimated 20 Hz reference across update rates.
+  Heavy scenes can still miss frames, especially at 720p with MSAA.
+- Demos that finish by landing or crashing now fade before returning to the menu.
+  The game still uses the same extracted data and 520-byte save.
+
 ## Changes in 0.1.3
 
 The Hang Glider, Rocket Belt, Gyrocopter and Birdman use the game's shadow
@@ -39,12 +55,13 @@ Collection starts in Normal unless you have saved an Enhanced preset.
 | Enhanced | 16:9 | 1280 x 720 | Extended | Off |
 
 Both presets start at 60 fps with mipmaps and analogue camera enabled. Frame rate is
-shared across presets. At 30 fps the simulation still runs at 60 Hz and advances twice per
-full flight image. Incremental menus, photos and transitions can present more frequently.
+shared across presets. At 60 fps, if drawing a flight scene runs late, the game can
+skip drawing an intermediate image to keep the controls and flight clock on time.
+At 30 fps the simulation still runs at 60 Hz and advances twice per full flight image. Incremental menus, photos and transitions can present more frequently.
 
 Select **Show advanced** in Enhanced to change resolution, level of detail, mipmaps,
-MSAA or analogue camera. Back closes the tab. Changes are saved as you go. **Restore defaults**
-resets those five options. Normal ignores the saved Enhanced choices until you switch back.
+or MSAA. Back closes the tab. Changes are saved as you go. **Restore defaults**
+resets those four graphics options. Normal ignores the saved Enhanced choices until you switch back.
 The lower resolution is 640 x 480 in either aspect ratio. At 16:9 the launcher requests HDMI
 fill for this game only. The 480 x 480 central UI becomes 4:3 on a wide display. Analogue
 output shares the same frame and looks horizontally squeezed in this mode.
@@ -68,6 +85,7 @@ The standalone program defaults to 1024 x 768 in 4:3 without those variables.
 | `PW64_MSAA` | `1` or `0`. Defaults to on at 480 and off at high resolutions |
 | `PW64_MIPMAPS` | `1` or `0` for world texture mipmaps |
 | `PW64_ANALOG_CAMERA` | `1` for smooth camera movement or `0` for the C-button camera |
+| `PW64_KUN_N64` | Leave unset for MiSTer or set to `1` for N64 artwork and text |
 
 The high-resolution 60 fps modes use bilinear filtering within the nearest mip level.
 Other modes use trilinear filtering on mipmapped textures. Extended detail changes
@@ -113,8 +131,9 @@ A .z64, .v64 or .n64 file of 8 MiB is supported. Keep a backup. The normalized S
 
 The default game directory is `/media/fat/games/pinedra/pilotwings64/`. It holds the original dump
 as `pilotwings64.rom`, the extracted `pilotwings64.dat` and the 520-byte save `pilot-full.eep`.
-The ARM program requires the extracted data. Release archives contain no cartridge, artwork, sound,
-levels or save. The original game code is translated into the ARM executable.
+The ARM program requires the extracted data. The help screens use the player's own captions and background.
+The archive includes custom controller artwork and carries no cartridge dump, game artwork,
+sound, levels or save. The original game code is translated into the ARM executable.
 
 | N64 | Standard XInput | Keyboard |
 |---|---|---|

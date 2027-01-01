@@ -1,5 +1,6 @@
 """Local static translation of the matched US program. No data, assets, or ROM in output."""
 from pathlib import Path
+import control_art
 import os, struct, hashlib, subprocess, re, collections
 root=Path(__file__).resolve().parent
 local=root/'local'
@@ -228,12 +229,17 @@ def inst(a,w,delay=False):
  return f'fault({num(a)});'
 def control(w):
  return w>>26 in (1,2,3,4,5,6,7,20,21,22,23) or w>>26==0 and w&63 in (8,9) or w>>21==17*32+8
+control_art.generate(root/'controls',local/'control_art.h')
 put('procs.h',''.join('void '+fn(a)+'(void);\n' for a,b in units))
 groups=['']*24
 addresses={}
 for idx,(low,high) in enumerate(units):
  code='void '+fn(low)+'(void){\n'
  code+=f'TRACE({num(low)});\n'
+ if sym.get(low)=='hudDemoController':
+  code+='{extern int kun_controller(void);if(kun_controller())return;}\n'
+ if sym.get(low)=='map3dHandler':
+  code+='extern float map_zoom_strength(int,unsigned);float zoom;\n'
  if sym.get(low)=='snowUpdate':
   code+='{extern void snow_begin(void);snow_begin();}\n'
  if sym.get(low)=='uvGfxBegin':
@@ -259,6 +265,49 @@ for idx,(low,high) in enumerate(units):
     assert word(0x80217ad0 if low==0x80217ab4 else 0x8022c7d0)==0x460c203e
     src=(w>>11)&31
     body[a]='{extern float pw64_lod_scale;'+f'fcc=fp.s[{src}]*pw64_lod_scale<fp.s[12];'+'}'
+   elif a==0x802dd120:
+    assert sym[low]=='contInfoDraw' and w==0x0c08c375
+    body[a]='{extern void control_screen(int);control_screen(H(r[25]+2));}'+inst(a,w)
+   elif a==0x8031dcf0:
+    # Fold the ear only when the game submits overlapping centered text.
+    assert sym[low]=='hudDrawStartText' and w==0x0c08661d
+    body[a]='{extern void kun_message(int,int);kun_message((int)r[4],(int)r[5]);}'+inst(a,w)
+   elif a==0x80349f7c:
+    # Leave both original C arrows intact in N64 mode.
+    assert sym[low]=='testMenuDraw' and w==0x0c088e3b
+    labels.add(0x8034a198)
+    body[a]='{extern int mission_arrows(void);if(mission_arrows()){r[1]=0x3fe00000u;goto L8034a198;}}'+inst(a,w)
+   elif a==0x80342098:
+    assert sym[low]=='textLoadBlock' and w==0x27280001
+    body[a]='{extern void stock_prompt(unsigned,unsigned,unsigned);stock_prompt(r[25],W(r[18]+4*r[25]),W(r[29]+96));}'+inst(a,w)
+   elif a in (0x80311908,0x80311978):
+    assert sym[low]=='map3dHandler' and w in (0x10400016,0x10400014)
+    direction=-1 if a==0x80311908 else 1
+    branch=inst(a,w)
+    assert branch.startswith('cond=(r[2]==0u);')
+    body[a]=f'zoom=map_zoom_strength({direction},r[2]);'+branch.replace('r[2]==0u','zoom==0.f')
+   elif a in (0x80311930,0x80311998):
+    reg=8 if a==0x80311930 else 6
+    assert sym[low]=='map3dHandler' and word(a-4)==0x3c0144fa and w==(0x44810000|reg<<11)
+    body[a]=inst(a,w)+f'fp.s[{reg}]*=zoom;'
+   elif a in (0x80335940,0x803359ec):
+    # The shuttle adds or subtracts five units of smoke per update.
+    # Use a 20 Hz reference for the ramp only. Keep the actual countdown,
+    # ascent, emitter count, lifetime and random sequence under game control.
+    assert low==0x803358d4 and w==0x3c0140a0
+    body[a]=('{uint32_t raw=W(V_D_8034F854);float dt;memcpy(&dt,&raw,4);'
+             'float step=dt*5.f*20.f;memcpy(r+1,&step,4);}')
+   elif a==0x80335960:
+    assert low==0x803358d4 and w==0x460a0201
+    body[a]=inst(a,w)+'if(fp.s[8]<0.0005f)fp.s[8]=0.f;'
+   elif a==0x802edae0:
+    # A demo that lands or crashes can finish before the recording expires.
+    # Fade the last flight list while state 5 still owns it, then return
+    # Results (6) for the game's usual demo cleanup. Timeout and skip already
+    # fade and return Title (0) or Test Details (2). Live flights stay intact.
+    assert sym[low]=='gameUpdateStateTestUpdate' and w==0x8fbf0034
+    body[a]=('if(r[2]==6u&&B(V_D_80362698+0xa4)){r[4]=0;'+
+             fn(rev['func_8032D51C'])+'();r[2]=6u;}'+inst(a,w))
    elif a==0x80340420:
     # Capture the game's projected flake before the 300x214 scissor and
     # 320-wide integer framebuffer address discard the outer pixels.

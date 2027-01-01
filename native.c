@@ -35,6 +35,7 @@ static void save_game(void){
 }
 #include "aspect_guest.h"
 #include "renderer.h"
+#include "flight_clock.h"
 #include "input.h"
 static void trace_list(FILE*,uint32_t,int);
 #include "audio.h"
@@ -228,6 +229,21 @@ static void pace_tick(void){
  next_tick+=step;
  if(next_tick>t)usleep((useconds_t)((next_tick-t)*1000000.));
 }
+// The explicit 30 fps preset retains its alternating presentation schedule.
+// In 60 fps flight, catch up on overdue updates before drawing the latest
+// scene. Both paths track skipped lists for subsequent framebuffer fades.
+static FlightClock flight_clock;
+static int present_flight(uint32_t dl,unsigned count,int hold){
+ if(half_rate||!flight_can_pace(last,count,W(V_gGfxFrameTimeFixed),hold)){
+  flight_clock=(FlightClock){0};
+  return 0;
+ }
+ if(flight_skip(&flight_clock,now()))scene_opacity(dl,count);
+ else{render_frame(dl);pnd_gl_swap();}
+ double wait=flight_advance(&flight_clock,now());
+ if(wait>0)usleep((useconds_t)(wait*1000000.));
+ return 1;
+}
 static void present(void){
  int previous=last;
  uint32_t state=W(V_D_80362698),n=W(V_gGfxElementCount),dl=V_gGfxDisplayListBase+H(V_gGfxFbIndex)*4200*8;
@@ -283,7 +299,8 @@ static void present(void){
    scene_opacity(dl,n);
    keep_menu=1;
   }
-  if(!keep_menu){
+  int flight=present_flight(dl,n,keep_menu||black_since!=0||briefing_shade);
+  if(!keep_menu&&!flight){
    render_frame(dl);
    if(briefing_shade&&state==2)overlay(briefing_shade/255.f,0);
    pnd_gl_swap();
@@ -406,7 +423,7 @@ int main(int argc,char **argv){
   fprintf(stderr,"Expected the US data extracted by prepare.py\n");return 2;
  }
  fclose(f);
- aspect_init();
+ aspect_init();kun_init();control_init();
  const char *camera=getenv("PW64_ANALOG_CAMERA");
  analogue_camera=!camera||strcmp(camera,"0")!=0;
  limit=atoi(argv[2]);auto_keys=argc>3;

@@ -1,8 +1,9 @@
 /* Separate test instrument. Only the EEPROM test can write fixture.eep. */
 #include <sys/resource.h>
 static unsigned high_water,level_peak,level_calls,resets;
-static int flight;
-static double submitted,swapping;
+static int flight,profile_all;
+static double entered,submitted,swapping;
+static unsigned char omitted[1900];
 
 static long resident(void){
  struct rusage usage;
@@ -82,6 +83,7 @@ static void finish_profile(void){
  }
  for(int i=0;i<=frame;i++){
   Metric *m=metrics+i;
+  if(omitted[i])printf("Omitted %d\n",i);
   printf("Render %d %d %.7f %u %d %.5f %.5f\n",i,m->state,m->end,list_counts[i],m->tri,
          (m->swap-m->draw)*1e3,(m->end-m->swap)*1e3);
  }
@@ -96,6 +98,10 @@ static void fixture_init(const char *option){
               !strcmp(option,"copied")?3:!strcmp(option,"cursor")?4:0;
 #if __has_include("aspect.h")
  if(!strcmp(option,"layout"))fixture_mode=5;
+#ifdef PW64_DEMO_FADE_TEST
+ if(!strcmp(option,"demofade"))fixture_mode=6;
+ if(!strcmp(option,"viewfade"))fixture_mode=7;
+#endif
 #endif
  if(fixture_mode==1&&access("fixture.eep",F_OK)==0)exit(40);
  if(fixture_mode==2||fixture_mode==3){
@@ -107,6 +113,39 @@ static void fixture_init(const char *option){
 static void fixture(int state,int age){
  if(frame+1==limit)exit(42);
 #if __has_include("aspect.h")
+#ifdef PW64_DEMO_FADE_TEST
+ if(fixture_mode==6||fixture_mode==7){
+  static unsigned seen;
+  static int playing,steps;
+  int view=fixture_mode==7;
+  if(!view)buttons=0;
+  if(playing&&state!=5){
+   check(state==(view?2:0)&&steps==15,"demo exit or fade length");
+   printf("Demo exit verified mask %02x, destination %d, steps %d\n",seen,state,steps);
+   if(view||seen==63)exit(0);
+   playing=steps=0;
+  }
+  if(view&&state==2){
+   stick_x=(age==60||age==80)?76:age==145?-76:0;
+   buttons=(age==110||age==175)?0x8000:0;
+  }
+  if(state==5){
+   if(!playing){
+    unsigned pilot=H(V_D_80362698+12);
+    check(pilot<6&&B(V_D_80362698+0xa4),"expected demo");
+    seen|=1u<<pilot;
+    playing=1;
+   }
+   unsigned dl=V_gGfxDisplayListBase+H(V_gGfxFbIndex)*4200*8;
+   int opacity=scene_opacity(dl,W(V_gGfxElementCount));
+   if(opacity>=0){
+    check(steps<15&&opacity==(steps<12?17*steps:255),"demo fade opacity");
+    steps++;
+   }else check(!steps,"interrupted demo fade");
+  }
+  return;
+ }
+#endif
  if(fixture_mode==5){
   // Task 6, Gyrocopter in the snow. Measure the guest's culling plane
   // and actual projected particles without touching a display or save.

@@ -30,9 +30,22 @@ for old, new in [("visits>=3", "visits>=11"), ("visits==3", "visits==11"),
     assert qa.count(old) == 1, old
     qa = qa.replace(old, new)
 patch('#include "qa.h"', qa + '\n#include "probe.h"')
-patch("int previous=last;", "double entered=now(); int previous=last;")
-patch("if(!keep_menu){\n   render_frame(dl);",
-      "if(!keep_menu){\n   submitted=now(); render_frame(dl);")
+if 'static int present_flight(' in src:
+    src = "#define PW64_DEMO_FADE_TEST 1\n" + src
+    # Allow exact triangle-by-triangle comparisons against older probes.
+    patch("if(half_rate||!flight_can_pace(", "if(profile_all||half_rate||!flight_can_pace(")
+    patch("if(argc<3)return 2;", 'profile_all=getenv("PW64_PROFILE_ALL")!=NULL; if(argc<3)return 2;')
+    patch("int previous=last;", "entered=now(); int previous=last;")
+    patch("else{render_frame(dl);pnd_gl_swap();}",
+          "else{submitted=now();render_frame(dl);swapping=now();pnd_gl_swap();capture(entered,now(),last);}")
+    patch("if(flight_skip(&flight_clock,now()))scene_opacity(dl,count);",
+          "if(flight_skip(&flight_clock,now())){if(frame>=1900)exit(78);omitted[frame]=1;scene_opacity(dl,count);}")
+    draw_gate = "if(!keep_menu&&!flight){"
+else:
+    patch("int previous=last;", "double entered=now(); int previous=last;")
+    draw_gate = "if(!keep_menu){"
+patch(draw_gate + "\n   render_frame(dl);",
+      draw_gate + "\n   submitted=now(); render_frame(dl);")
 patch("pnd_gl_swap();\n  }\n  if(black_since", "swapping=now();pnd_gl_swap(); capture(entered,now(),state);\n  }\n  if(black_since")
 patch("if(++frame==limit)", "observe(state); if(++frame==limit)")
 patch("void level_reset(void){", "void level_reset(void){ arena(level_next,1);")

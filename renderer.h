@@ -1,6 +1,7 @@
 #include "aspect.h"
 /* Pinedra translation of the game's Fast3D tasks. Memory stays in N64 byte order. */
-#include "unpack.h"
+#include "geometry.h"
+#include "smoke_mask.h"
 typedef struct {int bpp,fmt,stride,s,t,ms,mt,masks,maskt,ss,ts,width,height,base;} Tile;
 typedef struct {
  uint32_t address;
@@ -10,6 +11,8 @@ typedef struct {
  uint8_t *source;
 } Texture;
 static Texture cache[1400];
+static SmokeMask smoke_mask;
+static GLuint smoke_name;
 // Index sources by guest address while retaining the full data, stride
 // and format comparison. Different versions of a reused tile can coexist.
 static uint16_t texture_head[512],texture_next[1400];
@@ -39,7 +42,8 @@ static void mip_chain(uint8_t *pixels,int w,int h){
 }
 
 static struct {
- Tile tiles[8];Vertex vertex[16],batch[3072];int count;
+ Tile tiles[8];Vertex vertex[VERTEX_SLOTS],batch[MAX_ELEMENTS];int count;
+ SmokeRect clip;GLuint bound;
  int sp,mode,cycle,tex,tile,dxt,texsize,txw,txh,upload_h,beachsize,vp[4],skip,expanded_main,ortho,anchor;
  uint32_t beach,env,fog,factors,applied_fog;
  int fog_on,dirty,num_lights;
@@ -52,13 +56,14 @@ static struct {
  unsigned shadow_ref;
  float sx,sy;
 } gfx;
+static GeometryBatch geometry;
 static void tex_reset(void){
  for(int i=0;i<count_tex;i++){
   glDeleteTextures(1,&cache[i].name);
   free(cache[i].source);
  }
  memset(texture_head,0,sizeof texture_head);
- count_tex=world_mips=padded_tiles=0;
+ count_tex=world_mips=padded_tiles=0;smoke_name=0;
 }
 static int wrap(int v,int n,int mirror){
  if(!mirror)return v;
@@ -140,7 +145,7 @@ static int bind_tile(int id,int world){
   Texture *x=cache+i;
   if(x->address==addr&&x->w==tw&&x->h==th&&x->stride==stride&&x->bpp==b&&
      x->mode==mode&&x->tint==tint&&x->source&&!memcmp(x->source,PTR(addr),bytes)){
-   glBindTexture(GL_TEXTURE_2D,x->name);return 1;
+   gfx.bound=x->name;glBindTexture(GL_TEXTURE_2D,x->name);return 1;
   }
  }
  if(count_tex>=1400)return 0;
@@ -190,7 +195,12 @@ static int bind_tile(int id,int world){
   for(int j=th;j<gfx.upload_h;j++)memcpy(pixels+4*tw*j,edge,4*tw);
   padded_tiles++;
  }
- glGenTextures(1,&x->name);glBindTexture(GL_TEXTURE_2D,x->name);
+ glGenTextures(1,&x->name);gfx.bound=x->name;glBindTexture(GL_TEXTURE_2D,x->name);
+ if(tw==64&&th==64&&t->fmt==3&&b==8&&t->ms==2&&t->mt==2&&!mip&&
+    addr==(W(V_D_802B6E30+0x138*4)&0x7fffff)){
+  build_smoke_mask(&smoke_mask,pixels);
+  smoke_name=x->name;
+ }
  glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
  glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
  glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,t->ms&2?GL_CLAMP_TO_EDGE:GL_REPEAT);
@@ -207,7 +217,15 @@ static int bind_tile(int id,int world){
  uploads++;
  return 1;
 }
-static void toggle(GLenum id,int b){if(b)glEnable(id);else glDisable(id);}
+// Only valid inside a draw_picture call. A direct state change must invalidate the cache.
+static struct {unsigned seen,on;} enable_cache;
+static inline void set_cap(GLenum id,unsigned bit,int b){
+ unsigned val=b?bit:0;
+ if((enable_cache.seen&bit)&&(enable_cache.on&bit)==val)return;
+ enable_cache.seen|=bit;
+ enable_cache.on=(enable_cache.on&~bit)|val;
+ if(b)glEnable(id);else glDisable(id);
+}
 static void color(uint32_t rgba){
  glColor4f((rgba>>24)/255.f,(rgba>>16&255)/255.f,(rgba>>8&255)/255.f,(rgba&255)/255.f);
 }
@@ -221,7 +239,7 @@ static void fog_end(void){
 }
 static void setup_fog(int rect,int count){
  if(rect||!(gfx.geom&0x10000)||(gfx.mode&0xcccc0000u)!=0xc8000000u){fog_end();return;}
- static float coords[3072];
+ static float coords[MAX_ELEMENTS];
  if(gfx.dirty){
   float m[16],p[16];
   glGetFloatv(GL_MODELVIEW_MATRIX,m);glGetFloatv(GL_PROJECTION_MATRIX,p);
@@ -303,8 +321,66 @@ static void map_second(const Tile *q,float second[][2],int n){
   second[i][1]=(second[i][1]*sy/32-q->t*.25f)/h;
  }
 }
+// Each array is prepared once per unique vertex. Reuse the same index
+// stream for every pass of a material, preserving winding and draw order.
+static inline void submit_batch(int n,int elements){
+ if(n==elements)glDrawArrays(GL_TRIANGLES,0,n);
+ else glDrawElements(GL_TRIANGLES,elements,GL_UNSIGNED_SHORT,geometry.elements);
+}
+static void scene_clip(int x,int y,int w,int h){
+ gfx.clip=(SmokeRect){x,y,w,h};
+ glScissor(x,y,w,h);
+}
+// UVTX 312 uses a camera-facing quad in the local XZ plane. Decline
+// unfamiliar geometry, rotations, wrap modes or projections. This path
+// only narrows the scissor of the existing alpha-tested smoke draw.
+static int draw_smoke(void){
+ const Vertex *v=gfx.batch;
+ float m[16],p[16];
+ glGetFloatv(GL_MODELVIEW_MATRIX,m);
+ if(m[1]||m[2]||m[3]||m[8]||m[10]||m[11]||m[15]!=1||m[0]<=0||m[9]<=0)return 0;
+ glGetFloatv(GL_PROJECTION_MATRIX,p);
+ if(p[1]||p[3]||p[4]||p[7])return 0;
+ float z=m[14],q=z*p[11]+p[15];
+ if(!(q>0))return 0;
+ GLint vp[4];glGetIntegerv(GL_VIEWPORT,vp);
+ float dx=.5f*vp[2]/q,dy=.5f*vp[3]/q;
+ float w=200*m[0]*p[0]*dx,h=200*m[9]*p[5]*dy;
+ // Keep small sprites in one draw, and stay within the guard band.
+ if(!(w>=128&&h>=128&&w*h>=90000&&w<8192&&h<8192))return 0;
+ float x=vp[0]+vp[2]*.5f+(p[0]*m[12]+p[8]*z+p[12])*dx-w*.5f;
+ float y=vp[1]+vp[3]*.5f+(p[5]*m[13]+p[9]*z+p[13])*dy;
+ if(!(x>=-8192&&x+w<8192&&y>=-8192&&y+h<8192))return 0;
+ int uv[4][2];
+ for(int i=0;i<4;i++){
+  if(v[i].pos[0]!=(i==1||i==2?100:-100)||v[i].pos[1]||v[i].pos[2]!=(i>=2?200:0))return 0;
+  for(int j=0;j<2;j++){
+   float a=v[i].st[j];
+   uv[i][j]=a>.5f;
+   if(!(fabsf(a-uv[i][j])<=1.f/1024))return 0;
+  }
+ }
+ int axis=uv[0][0]==uv[1][0];
+ for(int i=0;i<4;i++){
+  if((uv[0][axis]^uv[i][axis])!=(i==1||i==2)||
+     (uv[0][1-axis]^uv[i][1-axis])!=(i>=2))return 0;
+ }
+ SmokeRect c=gfx.clip;
+ SmokeRect bounds=smoke_bounds(&smoke_mask,axis,uv[0][axis],uv[0][1-axis],x,y,w,h,c);
+ if(bounds.w<=0||bounds.h<=0){
+  draw_count--;total_tri-=2;
+  return 1;
+ }
+ if(bounds.w==c.w&&bounds.h==c.h)return 0;
+ glScissor(bounds.x,bounds.y,bounds.w,bounds.h);
+ submit_batch(4,6);
+ glScissor(c.x,c.y,c.w,c.h);
+ return 1;
+}
 static void draw(int rect,int tile){
- int n=gfx.count;if(!n)return;gfx.count=0;
+ int elements=gfx.count;if(!elements)return;gfx.count=0;
+ int n=rect?elements:geometry.used;
+ start_batch(&geometry);
  int sky=!rect&&gfx.combine==0xfc627fff&&gfx.comb2==0x1ffcfc38;
  int target=!rect&&gfx.combine==0xfc627fff&&gfx.comb2==0x1ffcf238;
  int cloud=rect?CLOUD_NONE:cloud_mode();
@@ -314,7 +390,7 @@ static void draw(int rect,int tile){
  int dual=detail||layer||(!rect&&gfx.tex&&gfx.combine==0xfc111404&&gfx.tiles[1].bpp);
  uint32_t water=gfx.image;
  int water_size=gfx.texsize;
- static float second[3072][2];
+ static float second[MAX_ELEMENTS][2];
  if(beach||dual){
   Tile *q=gfx.tiles;
   for(int i=0;i<n;i++){
@@ -346,15 +422,15 @@ static void draw(int rect,int tile){
          (gfx.comb2==0x1ffc93f8||gfx.comb2==0x1f0c93ff||gfx.comb2==0x1f1093ff);
  int prim=lit||rect||gfx.combine==0xfc11fe23||gfx.comb2==0xfffffc38;
  setup_fog(rect,n);
- toggle(GL_DEPTH_TEST,z);glDepthMask(z&&(gfx.mode&0x20)?GL_TRUE:GL_FALSE);
- toggle(GL_BLEND,blend);
+ set_cap(GL_DEPTH_TEST,1,z);glDepthMask(z&&(gfx.mode&0x20)?GL_TRUE:GL_FALSE);
+ set_cap(GL_BLEND,2,blend);
  int decal=z&&((gfx.mode&0xc00)==0xc00);
- toggle(GL_POLYGON_OFFSET_FILL,decal);
+ set_cap(GL_POLYGON_OFFSET_FILL,4,decal);
  if(decal)glPolygonOffset(-1,-2);
- toggle(GL_CULL_FACE,!rect&&(gfx.geom&0x3000));
+ set_cap(GL_CULL_FACE,8,!rect&&(gfx.geom&0x3000));
  if(!rect&&(gfx.geom&0x3000))glCullFace(gfx.geom&0x1000?GL_FRONT:GL_BACK);
- toggle(GL_TEXTURE_2D,tex);
- toggle(GL_ALPHA_TEST,tex&&!sky&&(blend||t->fmt==3||(gfx.mode&0x1000)));
+ set_cap(GL_TEXTURE_2D,16,tex);
+ set_cap(GL_ALPHA_TEST,32,tex&&!sky&&(blend||t->fmt==3||(gfx.mode&0x1000)));
  glAlphaFunc(GL_GREATER,blend?.015f:.43f);
  if(tex){
   float sx=(rect?1:gfx.sx)/(32*gfx.txw),sy=(rect?1:gfx.sy)/(32*gfx.upload_h);
@@ -365,7 +441,7 @@ static void draw(int rect,int tile){
   // Radar quadrants use texels 0..34 of padded 64x64 IA8 tiles.
   // Map to texel centers so the repeat sampler never blends padding into seams.
   int radar=0;
-  if(!rect&&!z&&n==6&&t->fmt==3&&t->bpp==8&&gfx.txw==64&&gfx.txh==64){
+  if(!rect&&!z&&elements==6&&t->fmt==3&&t->bpp==8&&gfx.txw==64&&gfx.txh==64){
    for(int id=0x122;id<=0x125;id++){
     if((W(V_D_802B6E30+id*4)&0x7fffff)==(gfx.image&0x7fffff)){radar=1;break;}
    }
@@ -400,26 +476,28 @@ static void draw(int rect,int tile){
  }
  glVertexPointer(3,GL_FLOAT,sizeof(Vertex),gfx.batch->pos);
  if(stars){
+  enable_cache.seen=0;
   // Add I * vertex alpha to the background gradient. Multiplication
   // loses the stars wherever the gradient is black.
   glDisable(GL_TEXTURE_2D);glDisable(GL_BLEND);glDisable(GL_ALPHA_TEST);
-  glDrawArrays(GL_TRIANGLES,0,n);
+  submit_batch(n,elements);
   for(int i=0;i<n;i++)memset(gfx.batch[i].color,255,3);
   glEnable(GL_TEXTURE_2D);glEnable(GL_BLEND);
-  glBlendFunc(GL_SRC_ALPHA,GL_ONE);glDrawArrays(GL_TRIANGLES,0,n);
+  glBlendFunc(GL_SRC_ALPHA,GL_ONE);submit_batch(n,elements);
   glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
-  total_tri+=n/3*2;draw_count+=2;return;
+  total_tri+=elements/3*2;draw_count+=2;return;
  }
  if(cloud&&tex){
+  enable_cache.seen=0;
   // First draw shade S. Then mix toward white, black or the primitive
   // tint by I*A, with I from the texture and A from the original mesh.
   glDisable(GL_TEXTURE_2D);glDisable(GL_BLEND);glDisable(GL_ALPHA_TEST);
-  glDrawArrays(GL_TRIANGLES,0,n);
+  submit_batch(n,elements);
   glEnable(GL_TEXTURE_2D);glEnable(GL_BLEND);
   if(cloud==CLOUD_HAZE){
    // S * ((I - S) * A + S). First multiply by S, then blend S*I.
    glDisable(GL_TEXTURE_2D);glBlendFunc(GL_ZERO,GL_SRC_COLOR);
-   glDrawArrays(GL_TRIANGLES,0,n);
+   submit_batch(n,elements);
    glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);glEnable(GL_TEXTURE_2D);
    glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_MODULATE);
    // For this material the intensity belongs in RGB and alpha stays one.
@@ -430,11 +508,12 @@ static void draw(int rect,int tile){
     p[0]=tint>>24;p[1]=tint>>16;p[2]=tint>>8;
    }
   }
-  glDrawArrays(GL_TRIANGLES,0,n);
-  total_tri+=n/3*(cloud==CLOUD_HAZE?3:2);draw_count+=cloud==CLOUD_HAZE?3:2;
+  submit_batch(n,elements);
+  total_tri+=elements/3*(cloud==CLOUD_HAZE?3:2);draw_count+=cloud==CLOUD_HAZE?3:2;
   return;
  }
  if(tex&&dual){
+  enable_cache.seen=0;
   glActiveTexture(GL_TEXTURE1);glClientActiveTexture(GL_TEXTURE1);
   glEnable(GL_TEXTURE_2D);bind_tile(1-tile,0);
   map_second(gfx.tiles+1-tile,second,n);
@@ -446,24 +525,27 @@ static void draw(int rect,int tile){
  // inputs (GFX_STATE_10000000). Preserve its depth, never its face colors.
  int depth_only=!rect&&gfx.mode==0x1d1903f0;
  if(depth_only)glColorMask(GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE);
- glDrawArrays(GL_TRIANGLES,0,n);
+ if(!(tex&&n==4&&elements==6&&!rect&&smoke_name&&gfx.bound==smoke_name&&
+      gfx.combine==0xfc1219ff&&gfx.comb2==0xfffffe38&&gfx.mode==0x0c1849d8&&
+      gfx.geom==0x205&&draw_smoke()))submit_batch(n,elements);
  if(depth_only)glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
  if(tex&&dual){
   glDisableClientState(GL_TEXTURE_COORD_ARRAY);glDisable(GL_TEXTURE_2D);
   glClientActiveTexture(GL_TEXTURE0);glActiveTexture(GL_TEXTURE0);
  }
  if(beach){
+  enable_cache.seen=0;
   gfx.image=water;gfx.texsize=water_size;
   // The second image sits at TMEM offset 0x100, but has a separate RAM pointer.
   int base=gfx.tiles[0].base;gfx.tiles[0].base=0;
   if(bind_tile(0,0)){
    map_second(gfx.tiles,second,n);
    glEnable(GL_BLEND);glDepthMask(GL_FALSE);
-   glTexCoordPointer(2,GL_FLOAT,0,second);glDrawArrays(GL_TRIANGLES,0,n);
+   glTexCoordPointer(2,GL_FLOAT,0,second);submit_batch(n,elements);
   }
   gfx.tiles[0].base=base;
  }
- total_tri+=n/3;draw_count++;
+ total_tri+=elements/3;draw_count++;
 }
 // A single mapping for authored screen coordinates, including both
 // texture rectangles and polygonal HUDs. Keep their shared edges identical.
@@ -589,11 +671,9 @@ static void run_list(uint32_t at,int level){
    if(gfx.geom&0x20000)glGetFloatv(GL_MODELVIEW_MATRIX,model);
    int first=arg&15,number=(arg>>4)+1;
    if(first+number>16)fault(at);
-   for(int j=0;j<number;j++,v+=16){
-    Vertex *p=gfx.vertex+first+j;
-    unpack_vertex(p,v);
-    if(gfx.geom&0x20000)shade_vertex(p,model);
-   }
+   invalidate_slots(&geometry,first,number);
+   load_vertices(gfx.vertex+first,v,number);
+   if(gfx.geom&0x20000)for(int j=0;j<number;j++)shade_vertex(gfx.vertex+first+j,model);
    gfx.skip=0;
    // Route the exact US border and HUD fade quads through the whole output.
    if(first==0&&number==4&&fade_quad()){
@@ -643,18 +723,26 @@ static void run_list(uint32_t at,int level){
   case 0xbb:gfx.tex=w&1;gfx.tile=w>>8&7;gfx.sx=(v>>16)/65535.f;gfx.sy=(v&65535)/65535.f;break;
   case 0xbd:gfx.dirty=1;glMatrixMode(GL_MODELVIEW);if(gfx.sp){glPopMatrix();gfx.sp--;}break;
   case 0xbf:
-   if(gfx.skip){gfx.skip--;break;}
-   if(gfx.count>=3072)draw(0,gfx.tile);
-   for(int k=16;k>=0;k-=8){int i=(v>>k&255)/10;if(i>=16)fault(at);gfx.batch[gfx.count++]=gfx.vertex[i];}
+   for(;;){
+    if(gfx.skip)gfx.skip--;
+    else {
+     if(gfx.count>=MAX_ELEMENTS)draw(0,gfx.tile);
+     emit_triangle(&geometry,gfx.batch,gfx.vertex,gfx.count,v,at);
+     gfx.count+=3;
+    }
+    // A wide top-level command may change HUD anchoring. Keep it in the dispatcher.
+    if(!budget||(wide&&!level)||(W(at+8)>>24)!=0xbf)break;
+    budget--;at+=8;v=W(at+4);
+   }
    break;
   case 0xe4:rectangle(w,v,W(at+12),W(at+20),0);at+=16;break;
   case 0xed:{
    int x=(w>>12&4095)/2,y=(w&4095)/2,r=(v>>12&4095)/2,b=(v&4095)/2;
    if(x<=2*GAME_LEFT&&r>=2*GAME_RIGHT&&y<=2*(240-GAME_TOP)&&b>=2*(240-GAME_BOTTOM))
-    glScissor(0,0,screen_width(),screen_height());
+    scene_clip(0,0,screen_width(),screen_height());
    else if(r>x&&b>y){
     int l=ui_x(x),bottom=ui_y(480-b);
-    glScissor(l,bottom,ui_x(r)-l,ui_y(480-y)-bottom);
+    scene_clip(l,bottom,ui_x(r)-l,ui_y(480-y)-bottom);
    }
    break;}
   case 0xf2:{
@@ -696,6 +784,7 @@ static void run_list(uint32_t at,int level){
  fault(at);
 }
 static void overlay(float opacity,float shade){
+ enable_cache.seen=0;
  if(opacity<=0)return;
  fog_end();
  float v[]={-1,-1,1,-1,1,1,-1,1};
@@ -759,14 +848,23 @@ static int scene_opacity(uint32_t dl,unsigned count){
  fade_steps++;
  return B(v+15);
 }
+#ifndef PW64_LIST_ONLY
+#include "kun.h"
+#include "menu.h"
+#endif
 static void draw_picture(uint32_t dl,int fade,int retain){
+ enable_cache.seen=0;
+ start_batch(&geometry);
  draw_count=total_tri=uploads=0;
  memset(&gfx,0,sizeof gfx);gfx.dirty=1;gfx.num_lights=1;gfx.prim=gfx.env=0xffffffff;gfx.vp[2]=640;gfx.vp[3]=480;
  glViewport(0,0,screen_width(),screen_height());
  glDisable(GL_SCISSOR_TEST);glDepthMask(GL_TRUE);
  glClearColor(0,0,0,1);glClear((retain?0:GL_COLOR_BUFFER_BIT)|GL_DEPTH_BUFFER_BIT|GL_STENCIL_BUFFER_BIT);
  if(fade==255)return;
- glEnable(GL_SCISSOR_TEST);glScissor(0,0,screen_width(),screen_height());
+#ifndef PW64_LIST_ONLY
+ if(ctrl.ready&&control_frame==frame&&fade<0){glEnableClientState(GL_VERTEX_ARRAY);control_page();return;}
+#endif
+ glEnable(GL_SCISSOR_TEST);scene_clip(0,0,screen_width(),screen_height());
  glDepthFunc(GL_LEQUAL);glShadeModel(GL_SMOOTH);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
  glEnableClientState(GL_VERTEX_ARRAY);
  budget=100000;
@@ -782,6 +880,10 @@ static void draw_picture(uint32_t dl,int fade,int retain){
  glMatrixMode(GL_MODELVIEW);
  fog_end();
  while(gfx.sp>0){glPopMatrix();gfx.sp--;}
+#ifndef PW64_LIST_ONLY
+ kun_draw(fade);
+ if(kun.on&&arrow_frame>=start_frame&&(arrow_frame==frame||(fade>=0&&frame-arrow_frame<=1+fade_steps)))mission_sticks();
+#endif
  if(fade>=0)overlay(fade/255.f,0);
 }
 enum { FLIGHT_FADE_STEPS=15 };

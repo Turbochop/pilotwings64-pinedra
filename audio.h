@@ -156,12 +156,14 @@ static void audio_assets(void){
  printf("Decoded %d waves\n",nsamples);
 }
 static void tempo(double bpm){if(bpm>1&&bpm<800)rate=division*bpm/(60*RATE);}
+static int mission_song;
 static void music_start(int n){
  if(n<0||n>=31)return;
  const uint8_t *entry=rom+SEQ+4+n*8,*base=rom+SEQ+u32(entry);
  // Only BGM_SELECT_MENU gets a -1.5 dB trim. Keep game volume automation.
  music_departure=-1;
  sequence_trim=n==2?.84139514f:1.f;
+ mission_song=n==3;atomic_store(&mission_phase,0);
  division=u32(base+64);tick=0;tempo(120);
  memset(keys,0,sizeof keys);active=1;
  for(int i=0;i<16;i++){
@@ -174,7 +176,7 @@ static void music_start(int n){
   }
  }
 }
-static void music_off(void){active=0;memset(keys,0,sizeof keys);}
+static void music_off(void){active=0;mission_song=0;atomic_store(&mission_phase,0);memset(keys,0,sizeof keys);}
 static int duration_us(const uint8_t *p){int n=(int32_t)u32(p);return n<=0?0:(int)(n*.048);}
 static void note_on(int ch,int key,int vel,int duration){
  Channel *c=channels+ch;
@@ -249,6 +251,17 @@ static void events(void){
 }
 static void mix_audio(void *unused,uint8_t *bytes,int length){
 
+ // Track 03 is shared by Overview and Details. Publish its playhead
+ // once per callback. Only the two navigation quads consume this signal.
+ if(mission_song){
+  unsigned stamp=0;
+  if(active&&division&&rate>0){
+   double beats=tick/division;
+   double offset=(beats-floor(beats+.5))*division/rate;
+   stamp=(unsigned)(48000+fmax(-47999,fmin(47999,offset)));
+  }
+  atomic_store_explicit(&mission_phase,stamp,memory_order_relaxed);
+ }
  int16_t *out=(int16_t*)bytes;unsigned peak=0;
  for(int first=0;first<length/4;first+=32){
   int n=length/4-first;if(n>32)n=32;

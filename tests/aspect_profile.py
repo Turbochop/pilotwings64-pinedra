@@ -18,6 +18,7 @@ def as_float(bits):
 def profile(name):
     timings, path, planes, states = {}, {}, {}, []
     passed = False
+    omitted, renders = set(), {}
     for line in (folder / (name + ".profile")).read_text().splitlines():
         v = line.split()
         if not v:
@@ -27,6 +28,10 @@ def profile(name):
             end = int(v[1])
         if v[0] == "Frame":
             states.append((int(v[1]), v[2:]))
+        if v[0] == "Omitted":
+            omitted.add(int(v[1]))
+        if v[0] == "Render" and float(v[3]) > 0:
+            renders[int(v[1])] = (float(v[3]), int(v[5]))
         if v[0] == "P":
             timings[int(v[1])] = (int(v[2]), float(v[3]), int(v[8]))
         if v[0] == "Path":
@@ -43,14 +48,28 @@ def profile(name):
     def aligned(data):
         return {825 + i - start: value for i, value in data.items() if i >= start}
     trimmed = {i: value for i, value in timings.items() if i <= 822}
-    trimmed.update(aligned(timings))
+    if omitted:
+        # Keep the same 900 updates. Charge the full interval since the
+        # previous actual presentation to each draw, including skipped ticks.
+        frames = sorted(i for i in renders if i >= start)
+        if (not frames or frames[0] != start or set(path) - set(frames) != omitted or
+                not set(frames) <= set(path) or end - frames[-1] > 3 or
+                any(b - a > 4 for a, b in zip(frames, frames[1:]))):
+            raise ValueError("Unexpected presentation gap in " + name)
+        for a, b in zip(frames, frames[1:]):
+            trimmed[825 + b - start] = (5, 1000 * (renders[b][0] - renders[a][0]), renders[b][1])
+    else:
+        if not all(i in timings for i in range(start+1, end+1)):
+            raise ValueError("Missing presentation in " + name)
+        trimmed.update(aligned(timings))
     return trimmed, aligned(path), aligned(planes), (states[:-2], [entry for i, entry in states[-2:]])
 
 
 runs = {name: profile(name) for name in ("f1", "a1", "a2", "f2")}
 base = runs["f1"]
 for name, (timings, path, planes, states) in runs.items():
-    if path != base[1] or states != base[3] or timings.keys() != base[0].keys():
+    if (path != base[1] or states != base[3] or
+            {i for i in timings if i < 825} != set(range(1, 823))):
         raise ValueError("Flight positions, state transitions or frame indices differ in " + name)
     factor = 4 / 3 if name.startswith("a") else 1
     for i, (x, z) in planes.items():
@@ -68,7 +87,8 @@ with (folder / "comparison.csv").open("w", newline="") as f:
     for label, (lo, hi) in sections.items():
         for key in (*runs, "4:3", "Anamorphic"):
             names = [key] if key in runs else (["f1", "f2"] if key == "4:3" else ["a1", "a2"])
-            samples = [runs[n][0][i] for n in names for i in range(lo, hi + 1)]
+            samples = [runs[n][0][i] for n in names for i in range(lo, hi + 1)
+                       if i < 826 or i in runs[n][0]]
             ms = sorted(t for state, t, tris in samples)
             row = [label, key, len(ms), round(1000 / statistics.mean(ms), 3),
                    round(statistics.median(ms), 3), ms[math.ceil(.95 * len(ms)) - 1],

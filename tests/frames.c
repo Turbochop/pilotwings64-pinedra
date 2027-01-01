@@ -36,7 +36,9 @@ static int load_album_gl(void){
 static int preserved;
 #define pnd_gl_preserve(x) (preserved=(x))
 static PFNGLFOGCOORDPOINTERPROC glFogCoordPointer;
+#define PW64_LIST_ONLY
 #include "renderer.h"
+#include "flight_clock.h"
 #include "cache.h"
 
 // Two faces of an artificial column at depth .375 and .625. A receiver
@@ -94,7 +96,15 @@ static int check_fade_layout(void){
  for(unsigned i=0;i<sizeof states/sizeof *states;i++){
   last=states[i];
   SW(V_gGfxElementCount,last==7?80:160);
-  render_frame(scene);
+  if(last==5){
+   // Force the final full list of a demo to miss its presentation. The
+   // fade must use this newer list even though the last swap used the other.
+   render_frame(fade);
+   FlightClock c={0};
+   flight_advance(&c,1.);
+   if(!flight_can_pace(last,160,0x3c888889u,0)||!flight_skip(&c,1.02))return 28;
+   scene_opacity(scene,160);
+  }else render_frame(scene);
   if(preserved||scene_list!=scene||scene_state!=last)return 20;
   // A medal takes Next from results (6) through Congratulations (14)
   // to vehicle selection (11). Its fade-in is on full frames.
@@ -106,6 +116,7 @@ static int check_fade_layout(void){
    SW(fade+17*8,0);SW(at,0x04300040);SW(at+4,verts);SW(at+8,0xbf000000);
    SB(verts+15,step>=13?255:17*(step-1));
    SW(V_gGfxElementCount,step==15?12:step==14?20:25+extra);
+   if(flight_can_pace(last,W(V_gGfxElementCount),0x3c888889u,0))return 29;
    render_frame(fade);
    if(preserved||fade_steps!=step||scene_list!=scene||glGetError())return 21;
   }

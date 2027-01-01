@@ -1,3 +1,5 @@
+#include <stdatomic.h>
+static _Atomic unsigned mission_phase;
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>

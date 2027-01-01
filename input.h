@@ -180,3 +180,5 @@ void glider_look_apply(uint32_t hg){
  look_axis(hg+0x68,old_yaw,-look_x,factor);
  look_axis(hg+0x6c,old_pitch,-look_y,factor);
 }
+
+#include "map_zoom.h"

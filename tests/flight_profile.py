@@ -52,9 +52,16 @@ def compare(path, ref):
                     (v[0] == "Display" and v[3] == "30") for v in data) else 1
     start = int(points[0][0])
     draws = [v for v in data if v[0] == "Render" and int(v[1]) >= start and float(v[3])]
-    if [int(v[1]) - start for v in draws] != list(range(0, 900, step)) or any(v[2] != "5" for v in draws):
+    omitted = [int(v[1]) - start for v in data if v[0] == "Omitted"]
+    if omitted and (step != 1 or min(omitted) <= 0 or max(omitted) >= 900 or
+                    omitted != sorted(set(omitted)) or
+                    any(b - a == 3 for a, b in zip(omitted, omitted[3:]))):
+        raise ValueError(f"Invalid skipped flight images in {path}")
+    expected = [i for i in range(0, 900, step) if i not in omitted]
+    if [int(v[1]) - start for v in draws] != expected or any(v[2] != "5" for v in draws):
         raise ValueError(f"Unexpected presentation cadence in {path}")
-    for section, records in (("flight", draws), ("opening", draws[:300//step]), ("later", draws[300//step:])):
+    opening = [v for v in draws if int(v[1]) - start < 300]
+    for section, records in (("flight", draws), ("opening", opening), ("later", draws[len(opening):])):
         times = [float(v[3]) for v in records]
         ms = sorted((b-a)*1000 for a, b in zip(times, times[1:]))
         yield [path.stem, section, len(records), round(1000/statistics.mean(ms), 3),
