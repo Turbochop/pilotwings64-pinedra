@@ -14,6 +14,18 @@ buffer layout stable. Photo pages now build up in a separate image. If the
 driver cannot allocate that image, the game falls back to preserving the
 window during that album visit. Existing saves and extracted data still work.
 
+### Checking the installed shadow fix
+
+Collection **20261231** shipped Pilotwings 0.1.2. **20261231b** first selected 0.1.3.
+After Update All, open Pinedra Collection with **Settings → General → Check for updates**
+enabled. Let the Pilotwings download finish in the menu before launching the game.
+The MiSTer shortcut can still run the previous executable until that download finishes.
+
+In Rocket Belt Class A, Test 2, look for a small dark patch under the pilot's boots
+on the red and white floating pad. A Gyrocopter shadow can also cross a missile target
+when the game selects its angled shadow volume. See the [shadow checks](tests/README.md#aircraft-shadows)
+for the model choices and a way to verify the installed executable.
+
 ## Collection display settings
 
 With the matching Collection update, open **Pilotwings 64 > Settings**. Choose

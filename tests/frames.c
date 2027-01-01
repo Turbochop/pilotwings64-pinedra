@@ -145,12 +145,70 @@ static int check_fade_layout(void){
  }
  return 0;
 }
+// An opt-in check for US flight snapshots where a shadow must hit a pad or
+// missile target. Removing the receiver identifies pixels where it provided
+// the frontmost depth. Removing the column isolates its effect on those pixels.
+static int check_receiver(const char *name,uint32_t scene){
+ int vehicle=H(V_D_80362698+14);
+ uint32_t column=W(V_D_8035046C);
+ if(last!=5||(vehicle!=1&&vehicle!=2)||column!=(vehicle==1?0x120:0x129)){
+  fprintf(stderr,"%s: expected a Rocket Belt or Gyrocopter column, got %x\n",name,column);
+  return 0;
+ }
+ // ParsedUVMD -> LOD -> part -> graphics states. These models each have
+ // one part. Include both levels of the ball and all surfaces of each pad.
+ uint32_t models=W(V_gGfxUnkPtrs)+0xc8;
+ const uint32_t pads[]={column,0xfb,0xfc,0},targets[]={column,0xf7,0xf8,0xf9,0};
+ const uint32_t *ids=vehicle==1?pads:targets;
+ uint32_t addr[16],saved[16];
+ int count=0;
+ for(int i=0;ids[i];i++){
+  uint32_t model=W(models+4*ids[i]);
+  if(!model)return 0;
+  for(int l=0;l<B(model+16);l++){
+   uint32_t lod=W(model+8)+8*l,part=W(lod);
+   if(B(lod+4)!=1)return 0;
+   for(int j=0;j<B(part+4);j++){
+    if(count>=16)return 0;
+    uint32_t dl=W(W(part)+12*j+8);
+    if(!dl||dl>sizeof ram-8||(dl&7))return 0;
+    addr[count]=dl;saved[count++]=W(dl);
+   }
+  }
+  if(!i&&count!=1)return 0;
+ }
+ if(count<2)return 0;
+ int w=screen_width(),h=screen_height(),n=w*h,hits=0;
+ uint32_t *depth=malloc(n*sizeof *depth),*bare=malloc(n*sizeof *bare);
+ uint8_t *lit=malloc(n*4),*shaded=malloc(n*4);
+ if(!depth||!bare||!lit||!shaded)exit(11);
+ // Work on the in-memory copy only. End each list before its first triangle.
+ for(int i=0;i<count;i++)SW(addr[i],0xb8000000);
+ tex_reset();draw_picture(scene,-1,0);
+ glReadPixels(0,0,w,h,GL_DEPTH_COMPONENT,GL_UNSIGNED_INT,bare);
+ for(int i=1;i<count;i++)SW(addr[i],saved[i]);
+ tex_reset();draw_picture(scene,-1,0);
+ glReadPixels(0,0,w,h,GL_DEPTH_COMPONENT,GL_UNSIGNED_INT,depth);
+ glReadPixels(0,0,w,h,GL_RGBA,GL_UNSIGNED_BYTE,lit);
+ SW(addr[0],saved[0]);
+ tex_reset();draw_picture(scene,-1,0);
+ glReadPixels(0,0,w,h,GL_RGBA,GL_UNSIGNED_BYTE,shaded);
+ for(int i=0;i<n;i++){
+  if(depth[i]>=bare[i])continue;
+  int j=4*i;
+  if(lit[j]+lit[j+1]+lit[j+2]>shaded[j]+shaded[j+1]+shaded[j+2])hits++;
+ }
+ free(depth);free(bare);free(lit);free(shaded);
+ printf("%s: column %x darkened %d receiver pixels\n",name,column,hits);
+ return hits>0&&gfx.shadow_ref==1&&!gfx.shadow_list;
+}
 int main(int argc,char **argv){
  aspect_init();
+ int receiver=argc==2&&!strcmp(argv[1],"--receiver");
  int width=screen_width(),height=screen_height();
  DWORD bytes=width*height*3;
- unsigned char *pixels=argc>1?malloc(bytes):NULL;
- if(argc>1&&!pixels)return 11;
+ unsigned char *pixels=argc>1&&!receiver?malloc(bytes):NULL;
+ if(argc>1&&!receiver&&!pixels)return 11;
  HWND win=CreateWindowA("STATIC","PW64 display-list QA",WS_POPUP,0,0,width,height,NULL,NULL,GetModuleHandle(NULL),NULL);
  HDC dc=GetDC(win);
  PIXELFORMATDESCRIPTOR p={0};p.nSize=sizeof p;p.nVersion=1;p.dwFlags=PFD_SUPPORT_OPENGL|PFD_DRAW_TO_WINDOW|PFD_DOUBLEBUFFER;
@@ -167,7 +225,7 @@ int main(int argc,char **argv){
  FILE *logf2=fopen("raster.csv","w");
  if(!logf2)return 6;
  fprintf(logf2,"frame,state,map,pilot,vehicle,cls,test,len,draws,tris,uploads,gl,other,view\n");
- int failures=0;
+ int failures=0,checked=0;
  char line[500];char *fname;
  while(fgets(line,500,stdin)){
   line[strcspn(line,"\r\n")]=0;
@@ -182,8 +240,14 @@ int main(int argc,char **argv){
   last=W(V_D_80362698);
 
 
-  tex_reset();
-  draw_picture(V_gGfxDisplayListBase+H(V_gGfxFbIndex)*4200*8,-1,0);
+  uint32_t scene=V_gGfxDisplayListBase+H(V_gGfxFbIndex)*4200*8;
+  if(receiver){
+   if(!check_receiver(fname,scene))return 26;
+   checked++;
+  }else{
+   tex_reset();
+   draw_picture(scene,-1,0);
+  }
   if(last==5&&W(0x80249230)==0x8033ff30)draw_snow();
   unsigned glerr=glGetError();
   if(glerr||missed_ops)failures++;
@@ -191,7 +255,7 @@ int main(int argc,char **argv){
   uint32_t p=V_D_80362698;
   fprintf(logf2,"%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%x,%d,%d\n",fname,last,H(p+4),H(p+12),H(p+14),H(p+16),H(p+18),W(V_gGfxElementCount),draw_count,total_tri,uploads,glerr,missed_ops,gfx.expanded_main);
   fflush(logf2);
-  if(argc>1){
+  if(pixels){
    glReadPixels(0,0,width,height,GL_BGR,GL_UNSIGNED_BYTE,pixels);
    BITMAPFILEHEADER head={19778,54+bytes,0,0,54};BITMAPINFOHEADER ih={40,width,height,1,24,BI_RGB,bytes};
    char path[1024];if(snprintf(path,sizeof path,"%s/%s.bmp",argv[1],fname)>=(int)sizeof path)return 7;
@@ -200,5 +264,6 @@ int main(int argc,char **argv){
   }
  }
  free(pixels);tex_reset();fclose(logf2);
+ if(receiver&&!checked)return 27;
  return failures?8:0;
 }

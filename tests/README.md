@@ -105,10 +105,71 @@ selection. A score that leaves the medal unchanged can bypass this sequence.
 
 ## Aircraft shadows
 
+For a stock Collection install, these read-only checks distinguish the desired release,
+the archive last unpacked, and the executable that will actually run.
+
+~~~sh
+cd /media/fat/pinedra/pilotwings64
+cat source.txt
+head -1 pinned.txt
+sha256sum pilotwings64
+~~~
+
+For 0.1.3 the archive SHA-256 is `585700fa440cdab68878fd2509e65b9bc7c410a7cf31e2dbbbb0d2dd7b900e49`
+and the executable SHA-256 is `cb8dd08cadc02e0d638db458ab0d724d1523e5bbf47358e8082c1fc4b68737cf`.
+The 0.1.2 executable starts with `3f60ec9e96eb`. Later releases have their own hashes.
+
+### Which shadows to expect
+
+The US cartridge has four models with the two-pass shadow flag among 363 models
+and 101 terrain chunks. In 0.1.2 the translator substituted the flat model for all
+four at setup. In 0.1.3 the guest selects the model. The [original routine](https://github.com/n64decomp/pw64/blob/4104217140bf8d51d9d5075f97e527a69367261f/src/app/shadow.c#L180-L240)
+tests terrain at a projected position. A miss selects a flat sea-level shadow even
+if a floating object is between the aircraft and the water.
+
+| Event | US model IDs in hex | Behaviour |
+|---|---|---|
+| Hang Glider | 112 / 111 | Angled volume or flat shadow. The cockpit camera also requests the flat model. |
+| Rocket Belt | 120 / 11F | Vertical volume or flat shadow. Active floating pads can receive the pilot's shadow. |
+| Gyrocopter | 129 / 128 | Angled volume or flat shadow. A billboard, disc or ball can receive the volume. |
+| Birdman | 13D / 13C | Angled volume or flat shadow. |
+| Jumble Hopper | 151 | Flat model aligned to the surface. |
+| Sky Diving | 148 | Separate flashing formation marker with its own visibility rules. |
+| Cannonball | — | No player shadow model was found in the event logic. |
+
+The [pads](https://github.com/n64decomp/pw64/blob/4104217140bf8d51d9d5075f97e527a69367261f/src/app/hover_pads.c#L62-L75)
+and [missile targets](https://github.com/n64decomp/pw64/blob/4104217140bf8d51d9d5075f97e527a69367261f/src/app/targets.c#L36-L87)
+write depth. Neither object creates its own dynamic ground shadow. For the pilot's
+shadow to appear, the volume has to intersect a visible surface within its reach.
+
+### Regression checks
+
 The snapshot reader requests an 8-bit stencil buffer. Its built-in shadow check uses two
 faces and three receiver depths. Only the receiver between the faces should darken. The
 test checks that scene depth survives and the mask clears before the next picture.
 It runs even with empty standard input.
+
+For the optional receiver check, use the snapshot reader built above. Give it a
+nonempty list of private US flight captures where the shadow should visibly land
+on an active pad or missile target. Use one forward-slash path per line.
+
+~~~sh
+PW64_4X3_HEIGHT=480 "$P/local/frames.exe" --receiver < receivers.txt
+PW64_4X3_HEIGHT=768 "$P/local/frames.exe" --receiver < receivers.txt
+~~~
+
+The reader renders each capture three times. It compares scene depth with and
+without the target mesh, then checks for darkening on those pixels when it restores
+the shadow column. A shadow elsewhere in the picture cannot satisfy this check.
+Exit 26 means the expected receiver check failed. Empty input returns 27.
+Use a 0.1.2 landing as a negative control. Keep genuine sea-level fallbacks and
+frames where the shadow falls outside the visible part of the pad out of the positive set.
+
+The 0.1.3 audit passed at both resolutions on 48 captures across 16 floating pads,
+eight further off-centre landing captures, and 24 selected Gyrocopter approaches.
+Of 43 controlled approaches, the game chose a volume for 1 of 3 billboards, 10 of 10
+discs and 13 of 30 balls. These counts depend on the heading and position. They
+are not a list of permanently shadowed targets.
 
 On ARM, run `2300 mountain` for Hawk's descent. At flight ticks 1066–1067 and 1078–1079
 the shadow column must stay attached to the glider across sharp changes in ground
